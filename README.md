@@ -5,9 +5,9 @@
 EconGuard doesn't move money and has no player-facing features. It's the piece the *other* economy
 plugins report to: one ledger, one place to look, one audit trail for a ban or rollback.
 
-Part of a suite with [RoyalBank](https://github.com/joogiebear/RoyalBank),
-[RoyalAuctions](https://github.com/joogiebear/RoyalAuctions) and
-[RoyalBazaar](https://github.com/joogiebear/RoyalBazaar) — but the API is public and generic, so any
+Part of a suite with [RoyalBank](https://github.com/RoyalMCPlugins/RoyalBank),
+[RoyalAuctions](https://github.com/RoyalMCPlugins/RoyalAuctions) and
+[RoyalBazaar](https://github.com/RoyalMCPlugins/RoyalBazaar) — but the API is public and generic, so any
 plugin can feed it.
 
 ---
