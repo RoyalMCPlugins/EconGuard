@@ -281,6 +281,12 @@ is pruned to `max-rows-per-player` on startup and once a day so it can't grow un
 
 MySQL is supported too, for one server or for several.
 
+If the database stops answering (a MySQL restart, a network drop, a long lock), no row is lost: rows wait
+in memory, up to 100,000, and past that in `pending-ledger.jsonl` in the plugin folder, and are written
+once the database answers again. Rows still waiting at shutdown go to that file too and are written on
+the next start. Only a row the database itself refuses (a value it will not store) is dropped, after three
+tries, with a warning naming it.
+
 ### Several servers, one ledger
 
 Point every server at the same MySQL/MariaDB database and they share one ledger and one set of flags:
