@@ -41,7 +41,7 @@ public final class Ledger {
 
     public enum Type { SQLITE, MYSQL }
 
-    static final int SCHEMA_VERSION = 3;
+    static final int SCHEMA_VERSION = 4;
 
     /** What a ledger row measures: money that moved, or items that changed hands. */
     public static final String MONEY = "money";
@@ -92,9 +92,8 @@ public final class Ledger {
     private long spilledDuringOutage;
     private final ReentrantLock flushLock = new ReentrantLock();
 
-    // mirror of the flags table, so allowTrade is an O(1) lookup instead of a query inside another
-    // plugin's transaction
-    // plugin, so allowTrade is an O(1) lookup instead of a query inside another plugin's transaction.
+    // mirror of the flags table, so allowTrade is an O(1) lookup instead of a query inside another plugin's
+    // transaction.
     // Replaced whole by refreshFlags; flagChanges counts local edits so a refresh never undoes one.
     private volatile java.util.Map<UUID, java.util.Set<String>> flaggedCache = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.concurrent.atomic.AtomicLong flagChanges = new java.util.concurrent.atomic.AtomicLong();
@@ -204,6 +203,9 @@ public final class Ledger {
             if (from < 3) {
                 createFlagHistory(connection);
             }
+            if (from < 4) {
+                createAccounts(connection);
+            }
         });
         if (before < SCHEMA_VERSION) {
             plugin.getLogger().info("Database schema migrated from version " + before + " to " + SCHEMA_VERSION + ".");
@@ -264,9 +266,95 @@ public final class Ledger {
         }
     }
 
+    // How old each account is across every server sharing the database, for the young-account rule. The
+    // name carries the plugin's, since a shared database often holds other plugins' tables.
+    private void createAccounts(Connection connection) throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate("""
+                    CREATE TABLE IF NOT EXISTS econguard_accounts (
+                        uuid VARCHAR(36) NOT NULL PRIMARY KEY,
+                        first_played BIGINT NOT NULL,
+                        play_seconds BIGINT NOT NULL
+                    )""");
+        }
+    }
+
     /** Whether several servers may be sharing this database. */
     public boolean shared() {
         return mysql();
+    }
+
+    /** Whether the database is not answering at the moment. */
+    public boolean away() {
+        return outageSince != 0;
+    }
+
+    /** An account across the servers sharing the database: epoch millis of the first join, 0 unknown. */
+    public record Account(long firstPlayed, long playSeconds) {
+    }
+
+    /** What the servers sharing the database know of an account; null when it cannot be read. Blocks. */
+    public Account account(UUID uuid) {
+        if (dataSource == null || away()) {
+            return null;
+        }
+        try (Connection connection = dataSource.getConnection()) {
+            Account account = readAccount(connection, uuid, "");
+            return account == null ? new Account(0L, 0L) : account;
+        } catch (SQLException exception) {
+            plugin.getLogger().warning("Could not read the account age of " + uuid + ": " + exception.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Adds what this server knows of an account and returns the result, or null when it could not be saved.
+     * The first join is the earliest any server has seen. Playing time grows by {@code session}, the
+     * seconds just played here, and is never less than {@code localSeconds}, this server's own total. It is not the
+     * sum of every server's total: servers that sync statistics each report the same hours. Blocks.
+     */
+    public Account saveAccount(UUID uuid, long firstPlayed, long localSeconds, long session) {
+        if (dataSource == null || away()) {
+            return null;
+        }
+        try {
+            return db.inTransaction(tx -> {
+                Connection connection = tx.connection();
+                try (PreparedStatement insert = connection.prepareStatement(tx.dialect().insertIgnore()
+                        + " INTO econguard_accounts (uuid, first_played, play_seconds) VALUES (?, 0, 0)")) {
+                    insert.setString(1, uuid.toString());
+                    insert.executeUpdate();
+                }
+                Account known = readAccount(connection, uuid, tx.dialect().forUpdate());
+                long first = known.firstPlayed() <= 0L ? Math.max(0L, firstPlayed)
+                        : firstPlayed <= 0L ? known.firstPlayed() : Math.min(known.firstPlayed(), firstPlayed);
+                Account merged = new Account(first,
+                        Math.max(known.playSeconds() + Math.max(0L, session), localSeconds));
+                if (!merged.equals(known)) {
+                    try (PreparedStatement update = connection.prepareStatement(
+                            "UPDATE econguard_accounts SET first_played = ?, play_seconds = ? WHERE uuid = ?")) {
+                        update.setLong(1, merged.firstPlayed());
+                        update.setLong(2, merged.playSeconds());
+                        update.setString(3, uuid.toString());
+                        update.executeUpdate();
+                    }
+                }
+                return merged;
+            });
+        } catch (SQLException exception) {
+            plugin.getLogger().warning("Could not save the account age of " + uuid + ": " + exception.getMessage());
+            return null;
+        }
+    }
+
+    private static Account readAccount(Connection connection, UUID uuid, String lock) throws SQLException {
+        try (PreparedStatement select = connection.prepareStatement(
+                "SELECT first_played, play_seconds FROM econguard_accounts WHERE uuid = ?" + lock)) {
+            select.setString(1, uuid.toString());
+            try (ResultSet rs = select.executeQuery()) {
+                return rs.next() ? new Account(rs.getLong(1), rs.getLong(2)) : null;
+            }
+        }
     }
 
     private void createTables(Connection connection) throws SQLException {
@@ -853,7 +941,9 @@ public final class Ledger {
         flushBeforeRead();
         // summed here rather than in SQL: a sale's row holds the full price and its note the part that counts
         String sql = "SELECT amount, note FROM ledger WHERE uuid = ? AND incoming = 1 AND created_at >= ?"
-                + (payer == null ? "" : " AND counterparty = ?");
+                // a refund is the player's own money coming back, see AbuseMonitor.isRefund
+                + (payer == null ? " AND NOT (counterparty IS NULL AND LOWER(action) LIKE '%refund')"
+                        : " AND counterparty = ?");
         try (Connection connection = dataSource.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, receiver.toString());

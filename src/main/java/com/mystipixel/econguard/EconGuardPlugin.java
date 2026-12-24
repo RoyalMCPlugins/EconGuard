@@ -63,6 +63,7 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
         }
 
         getServer().getPluginManager().registerEvents(this, this);
+        getServer().getOnlinePlayers().forEach(monitor::joined);
         reportPayments();
         pruneLedger();
         setupMetrics();
@@ -75,6 +76,7 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
             getServer().getServicesManager().unregister(EconGuardAPI.class, service);
         }
         if (monitor != null) {
+            monitor.savePlaying();
             monitor.close();
         }
         if (ledger != null) {
@@ -85,17 +87,21 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
     @EventHandler
     public void onPlayerQuit(PlayerQuitEvent event) {
         if (monitor != null) {
-            monitor.rememberAge(event.getPlayer());
+            monitor.left(event.getPlayer());
         }
     }
 
     // staff joining after a flag was raised would otherwise miss it; delayed to land after the join noise
     @EventHandler
     public void onPlayerJoin(org.bukkit.event.player.PlayerJoinEvent event) {
-        if (!getConfig().getBoolean("notify-staff", true) || ledger == null) {
+        if (monitor == null || ledger == null) {
             return;
         }
         var player = event.getPlayer();
+        monitor.joined(player);
+        if (!getConfig().getBoolean("notify-staff", true)) {
+            return;
+        }
         getServer().getScheduler().runTaskLater(this, () -> {
             int pending = ledger.flaggedCount();
             if (pending > 0 && player.isOnline() && player.hasPermission("econguard.alerts")) {

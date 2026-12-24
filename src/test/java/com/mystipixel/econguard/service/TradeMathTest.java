@@ -121,4 +121,14 @@ class TradeMathTest {
         assertEquals(0, TradeMath.bargain(900_000, worth(1_000_000), 7));
         assertEquals(0, TradeMath.saleGain(1_200_000, worth(1_000_000), Double.NaN));
     }
+
+    @Test
+    void theGainLeftOutForUnpricedItemsIsKnown() {
+        ItemWorth junk = new ItemWorth(0, 1);
+        assertEquals(0, TradeMath.itemGain(0, 0, junk, worth(1_000_000)));
+        assertEquals(1_000_000, TradeMath.uncountedGain(0, 0, junk, worth(1_000_000)));
+        assertEquals(400_000, TradeMath.uncountedGain(600_000, 0, junk, worth(1_000_000)), "less what was paid");
+        assertEquals(0, TradeMath.uncountedGain(0, 0, NOTHING, worth(1_000_000)), "counted already");
+        assertEquals(0, TradeMath.uncountedGain(0, 0, worth(5), worth(1_000_000)), "counted already");
+    }
 }

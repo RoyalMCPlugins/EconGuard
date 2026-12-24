@@ -499,13 +499,156 @@ class AbuseMonitorTest {
     @Test
     void quittingRemembersTheAccountAge() {
         Player leaving = account(Player.class, 30, 500);
-        monitor.rememberAge(leaving);
+        monitor.left(leaving);
         goOffline();
 
         monitor.analyze(transfer(500));
 
         bukkit.verify(() -> Bukkit.getOfflinePlayer(alt), never());
         assertFalse(ledger.isFlaggedFast(alt));
+    }
+
+    private MoneyEvent sent(double amount) {
+        return MoneyEvent.builder(payer, "payer").source("bank").action("transfer-sent")
+                .amount(amount).incoming(false).counterparty(alt, "alt").build();
+    }
+
+    @Test
+    void aLargeTransferIsAnnouncedOnceForBothSides() {
+        config.set("detection.young-incoming-transfer", 0);
+        config.set("detection.large-transaction", 100.0);
+        monitor.analyze(sent(500));
+        monitor.analyze(transfer(480)); // the receiver's side, less a fee
+        verify(alerter, times(1)).alert(anyString());
+
+        monitor.analyze(sent(500));
+        monitor.analyze(transfer(500));
+        verify(alerter, times(2)).alert(anyString());
+    }
+
+    @Test
+    void theSecondOfTwoLargePaymentsIsStillAnnounced() {
+        config.set("detection.young-incoming-transfer", 0);
+        config.set("detection.large-transaction", 100.0);
+        monitor.analyze(transfer(500));
+        monitor.analyze(transfer(500));
+        verify(alerter, times(2)).alert(anyString());
+        monitor.analyze(sent(400)); // less than the receiver got: another transfer
+        verify(alerter, times(3)).alert(anyString());
+        clock.advanceSeconds(11);
+        monitor.analyze(transfer(400));
+        verify(alerter, times(4)).alert(anyString());
+    }
+
+    @Test
+    void aRefundedBidIsNoGain() {
+        config.set("detection.velocity.threshold", 1000.0);
+        MoneyEvent refund = MoneyEvent.builder(alt, "alt").source("auction").action("bid-refund")
+                .amount(900).incoming(true).build();
+        for (int i = 0; i < 5; i++) {
+            monitor.analyze(refund);
+        }
+        assertFalse(ledger.isFlaggedFast(alt));
+        MoneyEvent paid = MoneyEvent.builder(alt, "alt").source("auction").action("refund")
+                .amount(1200).incoming(true).counterparty(payer, "payer").build();
+        monitor.analyze(paid);
+        assertTrue(ledger.isFlaggedFast(alt, "velocity"), "money from another player counts whatever it is called");
+    }
+
+    @Test
+    void junkGivenBackDoesNotHideALargeTransfer() {
+        config.set("detection.large-transaction", 10_000.0);
+        monitor.paidWithUnpriced(alt, "alt", "payer", "trade", 0, 1);
+        monitor.paidWithUnpriced(alt, "alt", "payer", "trade", 50, 1);
+        verify(alerter, never()).alert(anyString());
+
+        monitor.paidWithUnpriced(alt, "alt", "payer", "trade", 500, 1);
+        verify(alerter, times(1)).alert(contains("$500.00 &7ahead of &fpayer"));
+
+        Player veteran = account(Player.class, 30, 500);
+        bukkit.when(() -> Bukkit.getPlayer(alt)).thenReturn(veteran);
+        monitor.paidWithUnpriced(alt, "alt", "payer", "trade", 500, 1);
+        verify(alerter, times(1)).alert(anyString());
+        monitor.paidWithUnpriced(alt, "alt", "payer", "trade", 10_000, 1);
+        verify(alerter, times(2)).alert(anyString());
+        assertFalse(ledger.isFlaggedFast(alt), "an alert, never a flag");
+    }
+
+    private Ledger sharedLedger() {
+        Ledger shared = mock(Ledger.class);
+        when(shared.shared()).thenReturn(true);
+        when(shared.saveFlag(any())).thenReturn(Ledger.FlagSave.CREATED);
+        return shared;
+    }
+
+    @Test
+    void aVeteranOfAnotherServerIsNotYoungHere() {
+        Ledger shared = sharedLedger();
+        when(shared.account(alt)).thenReturn(new Ledger.Account(clock.millis() - 90 * 86_400_000L, 200 * 3600L));
+        Player newHere = account(Player.class, 0, 0);
+        bukkit.when(() -> Bukkit.getPlayer(alt)).thenReturn(newHere);
+        AbuseMonitor here = new AbuseMonitor(plugin, shared, alerter, messages, clock);
+
+        here.analyze(transfer(500));
+
+        verify(shared, never()).saveFlag(any());
+        assertFalse(here.isYoung(alt));
+        here.analyze(transfer(500));
+        verify(shared, times(1)).account(alt);
+    }
+
+    @Test
+    void anAccountNewOnEveryServerIsYoungAndIsLookedUpAgainLater() {
+        Ledger shared = sharedLedger();
+        when(shared.account(alt)).thenReturn(new Ledger.Account(clock.millis() - 86_400_000L, 3600L));
+        Player newHere = account(Player.class, 0, 0);
+        bukkit.when(() -> Bukkit.getPlayer(alt)).thenReturn(newHere);
+        AbuseMonitor here = new AbuseMonitor(plugin, shared, alerter, messages, clock);
+
+        here.analyze(transfer(500));
+        verify(shared).saveFlag(any());
+        here.analyze(transfer(500));
+        verify(shared, times(1)).account(alt);
+        clock.advanceSeconds(601);
+        here.analyze(transfer(500));
+        verify(shared, times(2)).account(alt);
+    }
+
+    @Test
+    void whenTheOtherServersCannotBeReadThisServersViewDecides() {
+        Ledger shared = sharedLedger();
+        Player newHere = account(Player.class, 0, 0);
+        bukkit.when(() -> Bukkit.getPlayer(alt)).thenReturn(newHere);
+        AbuseMonitor here = new AbuseMonitor(plugin, shared, alerter, messages, clock);
+        here.analyze(transfer(500));
+        verify(shared).saveFlag(any());
+        clock.advanceSeconds(61);
+        here.analyze(transfer(500));
+        verify(shared, times(2)).account(alt);
+    }
+
+    @Test
+    void joiningAndLeavingSaveTheTimePlayed() {
+        Ledger shared = sharedLedger();
+        AbuseMonitor here = new AbuseMonitor(plugin, shared, alerter, messages, clock);
+        Player player = account(Player.class, 1, 2);
+        long first = player.getFirstPlayed();
+        here.joined(player);
+        verify(shared).saveAccount(alt, first, 2 * 3600L, 0L);
+        clock.advanceSeconds(300);
+        here.left(player);
+        verify(shared).saveAccount(alt, first, 2 * 3600L, 300L);
+    }
+
+    @Test
+    void colourCodesInANameShowAsTyped() {
+        config.set("detection.large-transaction", 100.0);
+        config.set("detection.young-incoming-transfer", 0);
+        org.mockito.ArgumentCaptor<String> alert = org.mockito.ArgumentCaptor.forClass(String.class);
+        monitor.analyze(MoneyEvent.builder(alt, "&kalt").source("shop").action("sell").amount(500).incoming(true).build());
+        verify(alerter).alert(alert.capture());
+        assertTrue(com.mystipixel.econguard.util.Text.color(alert.getValue()).contains("\u00A7e&kalt"), alert.getValue());
+        assertTrue(com.mystipixel.econguard.util.Text.strip(alert.getValue()).contains("] &kalt sell"), alert.getValue());
     }
 
     private static Map<?, ?> window(AbuseMonitor monitor, String field) throws Exception {

@@ -102,9 +102,9 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
                 OfflinePlayer target = Bukkit.getOfflinePlayer(args[2]);
                 boolean cleared = service.clearFlag(target.getUniqueId(), sender.getName());
                 if (cleared) {
-                    messages.send(sender, "flags.cleared-one", "player", args[2]);
+                    messages.send(sender, "flags.cleared-one", "player", Text.literal(args[2]));
                 } else {
-                    messages.send(sender, "flags.not-found", "player", args[2]);
+                    messages.send(sender, "flags.not-found", "player", Text.literal(args[2]));
                 }
             } else {
                 service.clearFlags(sender.getName());
@@ -121,8 +121,8 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
         long now = Instant.now().getEpochSecond();
         for (Flag flag : flags) {
             long minutesAgo = Math.max(0L, (now - flag.timestamp()) / 60L);
-            messages.send(sender, "flags.line", "player", flag.playerName(), "type", flag.type(),
-                    "reason", flag.reason(), "minutes", String.valueOf(minutesAgo));
+            messages.send(sender, "flags.line", "player", Text.literal(flag.playerName()), "type", Text.literal(flag.type()),
+                    "reason", Text.literal(flag.reason()), "minutes", String.valueOf(minutesAgo));
         }
     }
 
@@ -138,29 +138,29 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
         OfflinePlayer target = Bukkit.getOfflinePlayer(args[1]);
         List<Ledger.Row> history = service.historyRows(target.getUniqueId(), limit);
         if (history.isEmpty()) {
-            messages.send(sender, "history.empty", "player", args[1]);
+            messages.send(sender, "history.empty", "player", Text.literal(args[1]));
             return;
         }
         String symbol = plugin.getConfig().getString("currency-symbol", "$");
-        messages.send(sender, "history.header", "player", args[1], "count", String.valueOf(history.size()));
+        messages.send(sender, "history.header", "player", Text.literal(args[1]), "count", String.valueOf(history.size()));
         for (Ledger.Row row : history) {
             MoneyEvent event = row.event();
             String direction = event.incoming() ? messages.get("history.incoming") : messages.get("history.outgoing");
             String party = event.hasCounterparty()
-                    ? messages.get("history.counterparty", "name", event.counterpartyName()) : "";
-            String item = event.item() == null ? "" : messages.get("history.item", "item", event.item());
+                    ? messages.get("history.counterparty", "name", Text.literal(event.counterpartyName())) : "";
+            String item = event.item() == null ? "" : messages.get("history.item", "item", Text.literal(event.item()));
             if (row.items()) {
                 // items changed hands: there is no money amount to show
                 messages.sendPrefixed(sender, messages.get("history.time", "time", TIME.format(Instant.ofEpochSecond(row.time()))),
                         "history.items-line",
-                        "direction", direction, "value", worth(row, symbol), "source", event.source(),
+                        "direction", direction, "value", worth(row, symbol), "source", Text.literal(event.source()),
                         "counterparty", party, "item", item);
                 continue;
             }
             messages.sendPrefixed(sender, messages.get("history.time", "time", TIME.format(Instant.ofEpochSecond(row.time()))),
                     "history.line",
                     "direction", direction, "amount", Text.money(event.amount(), symbol),
-                    "source", event.source(), "action", event.action(), "counterparty", party, "item", item);
+                    "source", Text.literal(event.source()), "action", Text.literal(event.action()), "counterparty", party, "item", item);
         }
     }
 
@@ -179,29 +179,29 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
         Map<UUID, double[]> totals = service.pairTotals(a.getUniqueId(), b.getUniqueId());
         List<Ledger.Row> rows = service.pairRecentRows(a.getUniqueId(), b.getUniqueId(), limit);
         if (totals.isEmpty() && rows.isEmpty()) {
-            messages.send(sender, "pair.empty", "first", args[1], "second", args[2]);
+            messages.send(sender, "pair.empty", "first", Text.literal(args[1]), "second", Text.literal(args[2]));
             return;
         }
         String symbol = plugin.getConfig().getString("currency-symbol", "$");
-        messages.send(sender, "pair.header", "first", args[1], "second", args[2]);
+        messages.send(sender, "pair.header", "first", Text.literal(args[1]), "second", Text.literal(args[2]));
         sendTotal(sender, args[1], totals.get(a.getUniqueId()), symbol);
         sendTotal(sender, args[2], totals.get(b.getUniqueId()), symbol);
         for (Ledger.Row row : rows) {
             MoneyEvent event = row.event();
             String direction = event.incoming() ? messages.get("pair.incoming") : messages.get("pair.outgoing");
-            String item = event.item() == null ? "" : messages.get("pair.item", "item", event.item());
+            String item = event.item() == null ? "" : messages.get("pair.item", "item", Text.literal(event.item()));
             if (row.items()) {
                 messages.sendPrefixed(sender, messages.get("pair.time", "time", TIME.format(Instant.ofEpochSecond(row.time()))),
                         "pair.items-line",
-                        "direction", direction, "player", event.playerName(), "value", worth(row, symbol),
-                        "source", event.source(), "item", item);
+                        "direction", direction, "player", Text.literal(event.playerName()), "value", worth(row, symbol),
+                        "source", Text.literal(event.source()), "item", item);
                 continue;
             }
             messages.sendPrefixed(sender, messages.get("pair.time", "time", TIME.format(Instant.ofEpochSecond(row.time()))),
                     "pair.line",
-                    "direction", direction, "player", event.playerName(),
-                    "action", event.action(), "amount", Text.money(event.amount(), symbol),
-                    "source", event.source(), "item", item);
+                    "direction", direction, "player", Text.literal(event.playerName()),
+                    "action", Text.literal(event.action()), "amount", Text.money(event.amount(), symbol),
+                    "source", Text.literal(event.source()), "item", item);
         }
     }
 
@@ -220,10 +220,10 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
 
     private void sendTotal(CommandSender sender, String name, double[] total, String symbol) {
         if (total == null) {
-            messages.send(sender, "pair.received-nothing", "player", name);
+            messages.send(sender, "pair.received-nothing", "player", Text.literal(name));
             return;
         }
-        messages.send(sender, "pair.received", "player", name, "amount", Text.money(total[1], symbol),
+        messages.send(sender, "pair.received", "player", Text.literal(name), "amount", Text.money(total[1], symbol),
                 "count", String.valueOf((long) total[0]));
     }
 
@@ -240,7 +240,7 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
                 byType.merge(flag.type(), 1, Integer::sum);
             }
             for (Map.Entry<String, Integer> entry : byType.entrySet()) {
-                messages.send(sender, "stats.type-line", "type", entry.getKey(), "count", String.valueOf(entry.getValue()));
+                messages.send(sender, "stats.type-line", "type", Text.literal(entry.getKey()), "count", String.valueOf(entry.getValue()));
             }
         }
     }

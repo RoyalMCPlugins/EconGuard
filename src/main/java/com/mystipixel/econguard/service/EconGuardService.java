@@ -207,6 +207,13 @@ public final class EconGuardService implements EconGuardAPI {
             unpriced(trade.first(), trade.firstName(), trade.secondName(), secondWorth, trade.source(),
                     trade.firstPaid() - trade.secondPaid());
         }
+        // one junk item given back stops the gain from counting, so a large one is shown to staff
+        monitor.paidWithUnpriced(trade.first(), trade.firstName(), trade.secondName(), trade.source(),
+                TradeMath.uncountedGain(trade.firstPaid(), trade.secondPaid(), firstWorth, secondWorth),
+                firstWorth.unvalued());
+        monitor.paidWithUnpriced(trade.second(), trade.secondName(), trade.firstName(), trade.source(),
+                TradeMath.uncountedGain(trade.secondPaid(), trade.firstPaid(), secondWorth, firstWorth),
+                secondWorth.unvalued());
     }
 
     // main thread: writes the row as it is and runs the checks on the amount that counts as a gain
