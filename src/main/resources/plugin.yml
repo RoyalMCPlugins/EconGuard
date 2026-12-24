@@ -16,7 +16,7 @@ libraries:
 commands:
   econguard:
     description: EconGuard anti-abuse admin tools.
-    usage: /econguard <flags|history|stats|reload>
+    usage: /econguard <flags|history|pair|stats|reload>
     aliases: [eg, econ]
 permissions:
   econguard.admin:

@@ -127,6 +127,23 @@ class MessageDefaultsTest {
         assertEquals("100% done", MessageManager.fill("100% done", "x", "y"));
     }
 
+    @Test
+    void aBrokenFileFallsBackToTheDefaultTextsUntilItIsFixed() throws IOException {
+        Path file = folder.resolve("messages.yml");
+        Files.writeString(file, "reloaded: \"unclosed\nx: [");
+        MessageManager messages = TestMessages.bundled(folder.toFile());
+        assertEquals("&aEconGuard config reloaded.", messages.get("reloaded"));
+
+        Files.writeString(file, "reloaded: mine");
+        assertTrue(messages.file().reload().ok());
+        assertEquals("mine", messages.get("reloaded"));
+        assertEquals("&cLimit must be a number.", messages.get("limit-not-number"));
+
+        Files.writeString(file, "reloaded: [");
+        assertTrue(!messages.file().reload().ok());
+        assertEquals("mine", messages.get("reloaded"), "the last good texts stay");
+    }
+
     private static List<Path> sources() throws IOException {
         try (Stream<Path> walk = Files.walk(SOURCES)) {
             return walk.filter(p -> p.toString().endsWith(".java"))

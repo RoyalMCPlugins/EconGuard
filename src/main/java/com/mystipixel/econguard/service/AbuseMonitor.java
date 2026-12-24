@@ -436,10 +436,14 @@ public final class AbuseMonitor {
 
     private void remember(UUID uuid, Ledger.Account account) {
         long now = clock.instant().getEpochSecond();
-        // unreadable: go by what this server knows, and look again soon
-        networkAges.put(uuid, account == null
-                ? new NetworkAge(0L, 0L, now - NETWORK_AGE_SECONDS + NETWORK_AGE_RETRY_SECONDS)
-                : new NetworkAge(account.firstPlayed(), account.playSeconds(), now));
+        if (account != null) {
+            networkAges.put(uuid, new NetworkAge(account.firstPlayed(), account.playSeconds(), now));
+            return;
+        }
+        // unreadable: keep what was known, or go by what this server knows, and look again soon
+        long retry = now - NETWORK_AGE_SECONDS + NETWORK_AGE_RETRY_SECONDS;
+        networkAges.compute(uuid, (id, known) -> known == null ? new NetworkAge(0L, 0L, retry)
+                : new NetworkAge(known.firstPlayed(), known.playSeconds(), retry));
     }
 
     // Runs now when the age is known well enough to judge, otherwise once it has been read.
@@ -550,7 +554,7 @@ public final class AbuseMonitor {
                     return;
                 }
                 // a flag another server sharing the database already raised was announced there
-                if (ledger.saveFlag(new Flag(uuid, storedName, type, storedReason, now)) == Ledger.FlagSave.CREATED) {
+                if (ledger.saveFlag(new Flag(uuid, storedName, type, storedReason, now), clearedBefore) == Ledger.FlagSave.CREATED) {
                     plugin.getServer().getScheduler().runTask(plugin, () -> alerter.alert(
                             messages.get("alerts.flagged", "player", shown(name), "reason", shownReason)));
                 }

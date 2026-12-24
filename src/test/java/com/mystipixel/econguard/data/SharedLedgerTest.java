@@ -75,6 +75,44 @@ class SharedLedgerTest {
     }
 
     @Test
+    void aFlagAnotherServerJustClearedStartsTheWindowsOverHereToo() {
+        Ledger a = sqlite("a");
+        Ledger b = sqlite("b");
+        a.saveFlag(flag("velocity", "x"));
+        b.refreshFlags();
+        assertTrue(a.clearFlag(alt));
+        assertFalse(b.clearFlag(alt));
+        assertTrue(b.clearedAt(alt) > 0);
+
+        Ledger c = sqlite("c");
+        a.saveFlag(flag("velocity", "x"));
+        a.clearFlags();
+        c.clearFlags();
+        assertTrue(c.clearedAt(alt) > 0);
+    }
+
+    @Test
+    void aFlagRaisedBeforeAClearIsNotSavedAfterIt() {
+        Ledger a = sqlite("a");
+        Flag late = flag("collusion", "raised before the clear");
+        long clearedBefore = a.clearedAt(alt);
+        a.saveFlag(flag("velocity", "x"));
+        a.clearFlag(alt);
+        assertEquals(Ledger.FlagSave.CLEARED, a.saveFlag(late, clearedBefore));
+        assertFalse(a.isFlaggedFast(alt));
+        assertEquals(Ledger.FlagSave.CREATED, a.saveFlag(flag("collusion", "new money"), a.clearedAt(alt)));
+    }
+
+    @Test
+    void readingAClosedLedgerAnswersEmpty() {
+        Ledger a = sqlite("a");
+        a.close();
+        assertTrue(a.getFlags().isEmpty());
+        assertTrue(a.recent(alt, 5).isEmpty());
+        assertEquals(-1, a.countLedger());
+    }
+
+    @Test
     void paymentsRecordedOnEveryServerAddUp() {
         Ledger a = sqlite("a");
         Ledger b = sqlite("b");
@@ -364,6 +402,18 @@ class SharedLedgerTest {
         assertEquals(45.0, a.receivedSince(alt, null, since), 0.001);
     }
 
+    @Test
+    void aMistypedStorageTypeIsAnErrorNotAPrivateSqliteLedger() throws Exception {
+        YamlConfiguration config = new YamlConfiguration();
+        config.set("storage.type", "MYSLQ");
+        JavaPlugin plugin = mock(JavaPlugin.class);
+        when(plugin.getConfig()).thenReturn(config);
+        when(plugin.getDataFolder()).thenReturn(dir.toFile());
+        when(plugin.getLogger()).thenReturn(Logger.getLogger("econguard-test"));
+        assertFalse(new Ledger(plugin).connect());
+        assertFalse(Files.exists(dir.resolve("econguard.db")));
+    }
+
     private Flag flag(String type, String reason) {
         return new Flag(alt, "alt", type, reason, Instant.now().getEpochSecond());
     }
@@ -384,7 +434,7 @@ class SharedLedgerTest {
 
     private Ledger mysql(String serverId, String database) {
         YamlConfiguration config = new YamlConfiguration();
-        config.set("storage.type", "MYSQL");
+        config.set("storage.type", serverId.equals("b") ? "MariaDB" : "MYSQL"); // either name works
         config.set("storage.server-id", serverId);
         config.set("storage.mysql.host", "127.0.0.1");
         config.set("storage.mysql.port", Integer.parseInt(System.getenv("EG_TEST_MYSQL_PORT")));

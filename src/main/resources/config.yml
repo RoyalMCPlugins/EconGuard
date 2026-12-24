@@ -18,7 +18,7 @@ integrations:
   # Ignored without EcoBits.
   ecobits-pay: true
 
-# Storage backend: SQLITE (default) or MYSQL. Several servers may share one MySQL database: they then share
+# Storage backend: SQLITE (default), MYSQL or MARIADB. Changes here need a restart, not just a reload. Several servers may share one MySQL database: they then share
 # one ledger and one set of flags (see "Several servers, one ledger" in the README).
 storage:
   type: SQLITE
