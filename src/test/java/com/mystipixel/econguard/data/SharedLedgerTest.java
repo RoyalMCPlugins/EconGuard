@@ -414,6 +414,130 @@ class SharedLedgerTest {
         assertFalse(Files.exists(dir.resolve("econguard.db")));
     }
 
+    @Test
+    void notesStayWithTheFlagAndItsHistory() {
+        notes(sqlite("a"));
+    }
+
+    private void notes(Ledger a) {
+        assertFalse(a.noteFlag(alt, "Mod", "nobody flagged"));
+        a.saveFlag(flag("velocity", "first"));
+        assertTrue(a.noteFlag(alt, "Mod", "asked them"));
+        a.saveFlag(flag("velocity", "again"));
+        assertEquals("asked them", a.notedFlags().get(0).note());
+        assertEquals("Mod", a.notedFlags().get(0).notedBy());
+        assertEquals(1, a.clear(alt, "Admin", "sold a drop").size());
+        a.saveFlag(new Flag(payer, "payer", "collusion", "x", 5));
+        assertEquals(1, a.clearAll("Admin", null).size());
+
+        assertEquals(2, a.clearedFlags(null, 10).size());
+        Ledger.ClearedFlag cleared = a.clearedFlags(alt, 10).get(0);
+        assertEquals("asked them; sold a drop", cleared.note());
+        assertEquals("Admin", cleared.clearedBy());
+        assertEquals("again", cleared.flag().reason());
+    }
+
+    @Test
+    void theEconomyAddsUpEveryServersMoneyAndNoItems() {
+        economy(sqlite("a"), sqlite("b"));
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "EG_TEST_MYSQL_PORT", matches = "[0-9]+")
+    void onMySqlTheEconomyNotesAndDigestWorkToo() throws Exception {
+        String database = freshDatabase();
+        Ledger a = mysql("a", database);
+        economy(a, mysql("b", database));
+        notes(a);
+    }
+
+    private void economy(Ledger a, Ledger b) {
+        java.time.LocalDate today = java.time.LocalDate.now();
+        for (Ledger server : List.of(a, b)) {
+            server.record(MoneyEvent.builder(alt, "alt").source("Bazaar").action("sell").amount(100).incoming(true).build());
+            server.record(MoneyEvent.builder(alt, "alt").source("bazaar").action("buy").amount(30).incoming(false).build());
+            server.record(payment(7, payer));
+            server.record(payment(1000, payer), Ledger.ITEMS);
+            server.flush();
+            server.record(MoneyEvent.builder(alt, "alt").source("bazaar").action("sell").amount(50).incoming(true).build());
+            server.flush();
+        }
+        List<EconomyTotals.Day> rows = a.economy(today.minusDays(1), today);
+        assertEquals(3, rows.size());
+        EconomyTotals.Day sell = rows.stream().filter(r -> r.action().equals("sell")).findFirst().orElseThrow();
+        assertEquals(300.0, sell.in(), 0.001);
+        assertEquals(4, sell.inCount());
+        assertFalse(sell.transfer());
+        EconomyTotals.Day paid = rows.stream().filter(EconomyTotals.Day::transfer).findFirst().orElseThrow();
+        assertEquals(14.0, paid.in(), 0.001);
+        assertTrue(a.economy(today.minusDays(9), today.minusDays(2)).isEmpty());
+
+        assertFalse(b.digestSent(today));
+        assertTrue(a.claimDigest(today));
+        assertFalse(b.claimDigest(today));
+        assertTrue(b.digestSent(today));
+    }
+
+    @Test
+    void aRowTheDatabaseRefusesIsNotInTheTotals() throws Exception {
+        Ledger a = sqlite("a");
+        try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("econguard.db"));
+             Statement st = c.createStatement()) {
+            st.execute("CREATE TRIGGER reject_bad BEFORE INSERT ON ledger WHEN NEW.note = 'bad'"
+                    + " BEGIN SELECT RAISE(ABORT, 'bad row'); END");
+        }
+        a.record(payment(1, payer));
+        a.record(MoneyEvent.builder(alt, "alt").source("bank").action("transfer-received").amount(2).incoming(true)
+                .counterparty(payer, "payer").note("bad").build());
+        a.record(payment(4, payer));
+        a.flush();
+        java.time.LocalDate today = java.time.LocalDate.now();
+        assertEquals(5.0, a.economy(today.minusDays(1), today).get(0).in(), 0.001);
+    }
+
+    @Test
+    void historyCanBeFilteredAndPaged() {
+        Ledger a = sqlite("a");
+        UUID other = UUID.randomUUID();
+        for (int i = 1; i <= 5; i++) {
+            a.record(payment(i * 10, i % 2 == 0 ? other : payer));
+        }
+        a.record(MoneyEvent.builder(alt, "alt").source("shop").action("sell").amount(99).incoming(true).build());
+        assertEquals(List.of(50.0, 40.0), amounts(a, new HistoryFilter("BANK", 0, 0, null, 0), 2));
+        assertEquals(List.of(30.0, 20.0), amounts(a, new HistoryFilter("bank", 0, 0, null, 2), 2));
+        assertEquals(List.of(40.0, 20.0), amounts(a, new HistoryFilter(null, 0, 0, other, 0), 10));
+        assertEquals(List.of(99.0, 50.0), amounts(a, new HistoryFilter(null, 0, 45, null, 0), 10));
+        assertTrue(amounts(a, new HistoryFilter(null, Instant.now().getEpochSecond() + 60, 0, null, 0), 10).isEmpty());
+
+        List<Ledger.Payer> payers = a.payers(alt, 0, 10);
+        assertEquals(List.of(90.0, 60.0), payers.stream().map(Ledger.Payer::amount).toList());
+        assertEquals(payer, payers.get(0).uuid());
+        assertEquals(3, payers.get(0).count());
+    }
+
+    private List<Double> amounts(Ledger ledger, HistoryFilter filter, int limit) {
+        return ledger.recentRows(alt, limit, filter).stream().map(row -> row.event().amount()).toList();
+    }
+
+    @Test
+    void rowsPastTheirAgeAreRemovedExceptAFlaggedPlayers() throws Exception {
+        Ledger a = sqlite("a");
+        a.record(payment(1, payer));
+        a.record(MoneyEvent.builder(payer, "payer").source("bank").action("x").amount(2).build());
+        a.flush();
+        try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("econguard.db"));
+             Statement st = c.createStatement()) {
+            st.executeUpdate("UPDATE ledger SET created_at = created_at - 864000");
+        }
+        a.record(payment(3, payer));
+        a.saveFlag(new Flag(payer, "payer", "collusion", "x", 5));
+        assertEquals(0, a.prune(0, 0));
+        assertEquals(0, a.prune(0, 11));
+        assertEquals(1, a.prune(0, 9));
+        assertEquals(List.of(3.0), a.recent(alt, 10).stream().map(MoneyEvent::amount).toList());
+        assertEquals(1, a.recent(payer, 10).size());
+    }
+
     private Flag flag(String type, String reason) {
         return new Flag(alt, "alt", type, reason, Instant.now().getEpochSecond());
     }

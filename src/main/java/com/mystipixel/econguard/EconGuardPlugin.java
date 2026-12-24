@@ -7,6 +7,7 @@ import com.mystipixel.econguard.service.Alerter;
 import com.mystipixel.econguard.service.AbuseMonitor;
 import com.mystipixel.econguard.service.DiscordWebhook;
 import com.mystipixel.econguard.service.EconGuardService;
+import com.mystipixel.econguard.service.EconomyDigest;
 import com.mystipixel.econguard.data.Ledger;
 import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcommon.config.ConfigFile;
@@ -21,6 +22,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.ServicePriority;
 import java.io.IOException;
+import java.time.Clock;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
@@ -37,6 +39,8 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
     // the storage section the plugin started with; later edits to it wait for a restart
     private Map<String, Object> storageAtStart = Map.of();
     private DiscordWebhook webhook;
+    private DiscordWebhook digestWebhook;
+    private EconomyDigest digest;
     private Ledger ledger;
     private AbuseMonitor monitor;
     private EconGuardService service;
@@ -70,6 +74,9 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
         this.service = new EconGuardService(this, ledger, monitor,
                 new com.mystipixel.econguard.service.ItemPrices(this));
 
+        this.digestWebhook = new DiscordWebhook(this::digestUrl, getLogger());
+        this.digest = new EconomyDigest(this, ledger, messages, digestWebhook, Clock.systemDefaultZone());
+
         getServer().getServicesManager().register(EconGuardAPI.class, service, this, ServicePriority.Normal);
 
         getServer().getScheduler().runTaskTimerAsynchronously(this, ledger::flush, 20L, 20L);
@@ -82,7 +89,7 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
 
         PluginCommand command = getCommand("econguard");
         if (command != null) {
-            EconGuardCommand handler = new EconGuardCommand(this, service, messages);
+            EconGuardCommand handler = new EconGuardCommand(this, service, messages, digest);
             command.setExecutor(handler);
             command.setTabCompleter(handler);
         }
@@ -91,13 +98,19 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
         getServer().getOnlinePlayers().forEach(monitor::joined);
         reportPayments();
         pruneLedger();
+        getServer().getScheduler().runTaskTimerAsynchronously(this, digest::sendIfDue, 20L * 60L, 20L * 60L * 5L);
         setupMetrics();
         getLogger().info("EconGuard enabled. Economy audit + anti-abuse core is active.");
     }
 
+    private String digestUrl() {
+        String own = getConfig().getString("economy.digest-webhook", "");
+        return own == null || own.isBlank() ? getConfig().getString("discord-webhook", "") : own;
+    }
+
     private void addNewSettings() throws BadYamlException {
         try {
-            MissingKeys.Result added = MissingKeys.in(config).keepAsIs("item-values").apply();
+            MissingKeys.Result added = MissingKeys.in(config).keepAsIs("item-values", "detection.large-transaction-sources").apply();
             if (!added.keys().isEmpty()) {
                 getLogger().info("Added new settings to config.yml: " + String.join(", ", added.keys())
                         + " (backup: " + added.backup().getName() + ").");
@@ -160,6 +173,9 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
         }
         if (webhook != null) {
             webhook.close();
+        }
+        if (digestWebhook != null) {
+            digestWebhook.close();
         }
         if (ledger != null) {
             ledger.close();
@@ -227,9 +243,9 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
         getServer().getScheduler().runTaskTimerAsynchronously(this, () -> {
             // read on each pass, so a reload applies
             int maxPerPlayer = getConfig().getInt("database.max-rows-per-player", 500);
-            int removed = ledger.prune(maxPerPlayer);
+            int removed = ledger.prune(maxPerPlayer, getConfig().getInt("database.retention-days", 0));
             if (removed > 0) {
-                getLogger().info("Pruned " + removed + " old ledger rows (keeping newest " + maxPerPlayer + " per player).");
+                getLogger().info("Pruned " + removed + " old ledger rows.");
             }
         }, 1L, 20L * 60L * 60L * 24L);
     }

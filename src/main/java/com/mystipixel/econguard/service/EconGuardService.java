@@ -1,6 +1,7 @@
 package com.mystipixel.econguard.service;
 
 import com.mystipixel.econguard.api.EconGuardAPI;
+import com.mystipixel.econguard.api.EconGuardFlagEvent;
 import com.mystipixel.econguard.api.Flag;
 import com.mystipixel.econguard.api.ItemTransfer;
 import com.mystipixel.econguard.api.MoneyEvent;
@@ -353,22 +354,51 @@ public final class EconGuardService implements EconGuardAPI {
 
     @Override
     public boolean clearFlag(UUID player) {
-        return ledger.clearFlag(player);
+        return clearFlag(player, null, null);
     }
 
     @Override
     public void clearFlags() {
-        ledger.clearFlags();
+        clearFlags(null, null);
     }
 
-    /** {@link #clearFlag(UUID)} that records who cleared it. */
-    public boolean clearFlag(UUID player, String clearedBy) {
-        return ledger.clearFlag(player, clearedBy);
+    @Override
+    public boolean clearFlag(UUID player, String clearedBy, String note) {
+        List<Ledger.ClearedFlag> cleared = ledger.clear(player, clearedBy, note);
+        announceCleared(cleared);
+        return !cleared.isEmpty();
     }
 
-    /** {@link #clearFlags()} that records who cleared them. */
-    public void clearFlags(String clearedBy) {
-        ledger.clearFlags(clearedBy);
+    /** {@link #clearFlags()} that records who cleared them; the number cleared, or -1 when it failed. */
+    public int clearFlags(String clearedBy, String note) {
+        List<Ledger.ClearedFlag> cleared = ledger.clearAll(clearedBy, note);
+        if (cleared == null) {
+            return -1;
+        }
+        announceCleared(cleared);
+        return cleared.size();
+    }
+
+    private void announceCleared(List<Ledger.ClearedFlag> cleared) {
+        if (cleared.isEmpty()) {
+            return;
+        }
+        Runnable call = () -> cleared.forEach(flag -> plugin.getServer().getPluginManager().callEvent(
+                new EconGuardFlagEvent(EconGuardFlagEvent.Change.CLEARED, flag.flag(), flag.clearedBy(), flag.note())));
+        if (Bukkit.isPrimaryThread()) {
+            call.run();
+            return;
+        }
+        try {
+            plugin.getServer().getScheduler().runTask(plugin, call);
+        } catch (IllegalPluginAccessException | IllegalStateException disabled) {
+            // shutting down: the clear is saved, only the event is skipped
+        }
+    }
+
+    /** The database behind this service, for the staff commands. */
+    public Ledger ledger() {
+        return ledger;
     }
 
     @Override

@@ -2,6 +2,7 @@ package com.mystipixel.econguard.api;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Public service other plugins use to report money movements and review anti-abuse flags.
@@ -9,7 +10,8 @@ import java.util.UUID;
  * Obtain it via {@link EconGuard#get()}. The {@code record} methods, {@link #isFlagged}, {@link #isYoung} and
  * {@link #allowTrade} never block and may be called from the main thread. {@link #getFlags},
  * {@link #clearFlag}, {@link #clearFlags} and {@link #getHistory} query the database on the calling thread:
- * call those from an async task.
+ * call those from an async task, or use the {@code Async} variants. {@link EconGuardFlagEvent} tells when a
+ * flag is raised or cleared.
  */
 public interface EconGuardAPI {
     /** Record a money movement: persists it to the unified ledger and runs anti-abuse analysis. */
@@ -61,6 +63,31 @@ public interface EconGuardAPI {
 
     /** Remove the flag(s) for a player. Returns true if anything was cleared. Blocks on the database. */
     boolean clearFlag(UUID player);
+
+    /**
+     * {@link #clearFlag(UUID)} that keeps who cleared it and why in the flag history. Blocks on the database.
+     *
+     * @param clearedBy a staff name, or null
+     * @param note      or null
+     */
+    default boolean clearFlag(UUID player, String clearedBy, String note) {
+        return clearFlag(player);
+    }
+
+    /** {@link #getFlags} off the calling thread. Completes on a background thread. */
+    default CompletableFuture<List<Flag>> getFlagsAsync() {
+        return CompletableFuture.supplyAsync(this::getFlags);
+    }
+
+    /** {@link #getHistory} off the calling thread. Completes on a background thread. */
+    default CompletableFuture<List<MoneyEvent>> getHistoryAsync(UUID player, int limit) {
+        return CompletableFuture.supplyAsync(() -> getHistory(player, limit));
+    }
+
+    /** {@link #clearFlag(UUID, String, String)} off the calling thread. Completes on a background thread. */
+    default CompletableFuture<Boolean> clearFlagAsync(UUID player, String clearedBy, String note) {
+        return CompletableFuture.supplyAsync(() -> clearFlag(player, clearedBy, note));
+    }
 
     /** Clear all flags. Blocks on the database. */
     void clearFlags();

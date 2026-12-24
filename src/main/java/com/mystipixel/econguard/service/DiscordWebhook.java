@@ -52,10 +52,15 @@ public class DiscordWebhook {
         this.sender = sender;
     }
 
+    /** Whether a URL is set. */
+    public boolean enabled() {
+        String target = url.get();
+        return !closed && target != null && !target.isBlank();
+    }
+
     /** Queues text for the webhook. Any thread, never blocks; does nothing while no URL is set. */
     public void send(String text) {
-        String target = url.get();
-        if (closed || target == null || target.isBlank() || text.isBlank()) {
+        if (!enabled() || text.isBlank()) {
             return;
         }
         synchronized (this) {
