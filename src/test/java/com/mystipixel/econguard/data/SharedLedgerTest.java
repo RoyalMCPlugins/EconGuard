@@ -332,6 +332,38 @@ class SharedLedgerTest {
         assertEquals(4500, b.countLedger());
     }
 
+    @Test
+    void anAccountsAgeIsKeptAcrossServers() {
+        accountAge(sqlite("a"), sqlite("b"));
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "EG_TEST_MYSQL_PORT", matches = "[0-9]+")
+    void onMySqlAnAccountsAgeIsKeptAcrossServers() throws Exception {
+        String database = freshDatabase();
+        accountAge(mysql("a", database), mysql("b", database));
+    }
+
+    private void accountAge(Ledger a, Ledger b) {
+        assertEquals(new Ledger.Account(0, 0), a.account(alt));
+        assertEquals(new Ledger.Account(1_000, 7_200), a.saveAccount(alt, 1_000, 7_200, 0));
+        // new on b, which knows a later first join and no playing time
+        assertEquals(new Ledger.Account(1_000, 7_200), b.saveAccount(alt, 5_000, 0, 0));
+        assertEquals(new Ledger.Account(1_000, 7_800), b.saveAccount(alt, 5_000, 600, 600));
+        assertEquals(new Ledger.Account(1_000, 7_800), a.account(alt));
+        assertEquals(new Ledger.Account(1_000, 9_000), a.saveAccount(alt, 0, 9_000, 60));
+    }
+
+    @Test
+    void aBidRefundIsLeftOutOfWhatAPlayerReceived() {
+        Ledger a = sqlite("a");
+        long since = Instant.now().getEpochSecond() - 60;
+        a.record(payment(40, payer));
+        a.record(MoneyEvent.builder(alt, "alt").source("auction").action("bid-refund").amount(900).incoming(true).build());
+        a.record(MoneyEvent.builder(alt, "alt").source("shop").action("sell").amount(5).incoming(true).build());
+        assertEquals(45.0, a.receivedSince(alt, null, since), 0.001);
+    }
+
     private Flag flag(String type, String reason) {
         return new Flag(alt, "alt", type, reason, Instant.now().getEpochSecond());
     }

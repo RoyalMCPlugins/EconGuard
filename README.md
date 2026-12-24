@@ -139,6 +139,8 @@ fake without playing the game.
 
 An account is "young" if it joined within `max-age-days` **or** has under `max-playtime-hours`
 playtime. Either qualifies — an alt farmed to 4 days old but with 20 minutes played is still young.
+Servers sharing a MySQL ledger judge the account together: the earliest first join on any of them, and the
+time played on all of them, so a long-time player's first visit to a second server doesn't make them "new".
 
 | Signal | Fires when | Gate |
 |---|---|---|
@@ -150,6 +152,10 @@ playtime. Either qualifies — an alt farmed to 4 days old but with 20 minutes p
 Counterparty correlation deliberately ignores account age: it catches the *ring*, and the seller in an
 RMT ring is usually an established account. That's what a per-plugin anti-abuse layer structurally
 cannot see, because the transfers are spread across the bank, the auction house and `/pay`.
+
+A large payment between two players is reported from both sides but announced once. A refund (an action
+ending in `refund` with no counterparty, such as an outbid auction) is the player's own money and counts
+toward neither velocity nor the young-account checks.
 
 Alerts go to the console, to online `econguard.alerts` holders, and to the Discord webhook. Staff with
 the permission are told the pending flag count when they join.
@@ -220,7 +226,9 @@ RoyalBazaar's current price when the bazaar lists that exact item. Anything else
 enchanted, renamed or damaged gear, filled shulkers and custom items nobody listed are never guessed at. An unpriced item
 adds nothing to the value, a player who paid with unpriced items is not counted as ahead, and a young
 account that is handed several unpriced stacks without giving items back raises an alert for staff
-(with what it paid) rather than a flag.
+(with what it paid) rather than a flag. When a player who gave unpriced items still came out ahead by
+`large-transaction` (or `young-incoming-transfer` for a young account), staff get an alert too, so one
+worthless item handed back can't hide a large transfer.
 Coins are weighed the same way: a player who sells a 1M item for 1M
 gained nothing, while one who sells a 1 coin item for a billion is checked for nearly the whole
 billion. A new account that is paid at least `young-incoming-transfer` in a sale that looks fair still
@@ -275,7 +283,7 @@ Add it as a `provided` dependency and `softdepend: [EconGuard]` in your `plugin.
 
 ## Storage
 
-SQLite (`econguard.db`). Three tables: the money ledger, the flag list and the history of cleared
+SQLite (`econguard.db`). The main tables are the money ledger, the flag list and the history of cleared
 flags (who cleared which flag, and when). Writes are async; the ledger
 is pruned to `max-rows-per-player` on startup and once a day so it can't grow unbounded on a long-lived server.
 
@@ -293,7 +301,7 @@ Point every server at the same MySQL/MariaDB database and they share one ledger 
 `/econguard history` shows a player's payments from every server.
 
 - **Upgrade every server together when the ledger format changes.** The version that added item
-  transfers moved the ledger to schema 2, and the flag history moved it to schema 3. Once one server
+  transfers moved the ledger to schema 2, the flag history moved it to schema 3, and the shared account ages moved it to schema 4. Once one server
   has started on a new schema, a server still on an older EconGuard refuses to start its storage against that database until it is updated too.
 - **Flags reach every server.** Each server re-reads the flags every `refresh-seconds`, so a player
   flagged on one server is refused on the others (with `block-flagged-trades`) within that time, and
@@ -306,6 +314,8 @@ Point every server at the same MySQL/MariaDB database and they share one ledger 
   ledger, so money split across servers adds up. Each server writes its payments to the database
   about once a second, so two payments on two servers within a second of each other are counted
   together at the next payment, not at once.
+- **Account age is shared from the first join after the update.** Playing time from before then counts
+  from whichever server knows the most of it; new playing time adds up across servers.
 - **Servers that start together take turns migrating the schema** (`econguard_schema_version`), and
   the ledger is pruned by one server at most every six hours (`econguard_lease`), in small batches so
   other servers' writes don't wait on it.

@@ -36,7 +36,19 @@ public final class AbuseMonitor {
     private record AccountAge(long firstPlayed, long playtimeTicks) {
     }
 
+    // what the shared database knows of an account's time on every server, and when it was read
+    private record NetworkAge(long firstPlayed, long playSeconds, long loadedAt) {
+    }
+
+    private record LargeAlert(long time, double amount, boolean incoming) {
+    }
+
     private static final int AGE_CACHE_SIZE = 10_000;
+    // how long the network-wide age of an account that is still young is trusted before it is read again
+    private static final long NETWORK_AGE_SECONDS = 600;
+    private static final long NETWORK_AGE_RETRY_SECONDS = 60;
+    // the two sides of one transfer are reported together; this only has to outlast a slow reporter
+    private static final long SAME_TRANSFER_SECONDS = 10;
 
     private final JavaPlugin plugin;
     private final Ledger ledger;
@@ -55,7 +67,19 @@ public final class AbuseMonitor {
                     return size() > AGE_CACHE_SIZE;
                 }
             });
-    // offline payees whose age is being read, with the checks that wait for it; main thread only
+    // Accounts on servers sharing the database only: a player new here may have played for months next door.
+    private final Map<UUID, NetworkAge> networkAges = Collections.synchronizedMap(
+            new LinkedHashMap<>(256, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<UUID, NetworkAge> eldest) {
+                    return size() > AGE_CACHE_SIZE;
+                }
+            });
+    // when each online player joined this server, in epoch seconds; shared databases only
+    private final Map<UUID, Long> sessions = new ConcurrentHashMap<>();
+    // "payer>receiver:source" of large transfers announced for one side only; main thread only
+    private final Map<String, LargeAlert> largeAlerts = new java.util.HashMap<>();
+    // payees whose age is being read, with the checks that wait for it; main thread only
     private final Map<UUID, List<Runnable>> waitingForAge = new java.util.HashMap<>();
     private static final int MAX_WAITING_PER_PLAYER = 256;
 
@@ -112,33 +136,52 @@ public final class AbuseMonitor {
         String symbol = plugin.getConfig().getString("currency-symbol", "$");
 
         double largeThreshold = plugin.getConfig().getDouble("detection.large-transaction", 100_000_000.0);
-        if (largeThreshold > 0 && event.amount() >= largeThreshold) {
+        if (largeThreshold > 0 && event.amount() >= largeThreshold && !otherSideAnnounced(event, now)) {
             String party = event.hasCounterparty()
-                    ? messages.get("alerts.large-transaction-party", "counterparty", safe(event.counterpartyName())) : "";
-            alerter.alert(messages.get("alerts.large-transaction", "player", safe(event.playerName()),
-                    "action", event.action(), "amount", Text.money(event.amount(), symbol),
-                    "source", event.source(), "party", party));
+                    ? messages.get("alerts.large-transaction-party", "counterparty", shown(event.counterpartyName())) : "";
+            alerter.alert(messages.get("alerts.large-transaction", "player", shown(event.playerName()),
+                    "action", Text.literal(event.action()), "amount", Text.money(event.amount(), symbol),
+                    "source", Text.literal(event.source()), "party", party));
         }
 
-        if (!event.incoming()) {
+        if (!event.incoming() || isRefund(event)) {
             return;
         }
-        AccountAge age = knownAge(event.player());
-        if (age == null) {
-            // An offline player whose age is not cached yet: guessing "young" flagged veterans whose
-            // auction sold while they were away. Run these checks once the age has been read.
-            whenAgeLoaded(event.player(), () -> incomingChecks(event, now, symbol, isYoung(knownAge(event.player()))));
-            return;
+        // Guessing "young" for an age that is not known yet flagged veterans whose auction sold while they
+        // were away, so the checks wait until it has been read.
+        withAge(event.player(), () -> incomingChecks(event, now, symbol, isYoung(knownAge(event.player()))));
+    }
+
+    // Both players of a large payment are reported, and one alert naming both is enough. What the receiver
+    // counts is never more than the payer paid (a sale fee, or the worth of what was sold, comes off).
+    private boolean otherSideAnnounced(MoneyEvent event, long now) {
+        if (!event.hasCounterparty()) {
+            return false;
         }
-        incomingChecks(event, now, symbol, isYoung(age));
+        String key = (event.incoming() ? event.counterparty() + ">" + event.player()
+                : event.player() + ">" + event.counterparty()) + ":" + event.source();
+        LargeAlert other = largeAlerts.get(key);
+        if (other != null && other.incoming() != event.incoming() && now - other.time() <= SAME_TRANSFER_SECONDS
+                && (event.incoming() ? event.amount() <= other.amount() : event.amount() >= other.amount())) {
+            largeAlerts.remove(key);
+            return true;
+        }
+        largeAlerts.put(key, new LargeAlert(now, event.amount(), event.incoming()));
+        return false;
+    }
+
+    // A player's own money coming back (an outbid auction): nobody paid them, so it is no gain.
+    static boolean isRefund(MoneyEvent event) {
+        return event.incoming() && !event.hasCounterparty() && event.action() != null
+                && event.action().toLowerCase(java.util.Locale.ROOT).endsWith("refund");
     }
 
     /** Announces a large gain in item value where item value is kept out of the money checks. */
     public void itemGain(MoneyEvent received, double gain) {
         String symbol = plugin.getConfig().getString("currency-symbol", "$");
-        alerter.alert(messages.get("alerts.item-gain", "player", safe(received.playerName()),
-                "amount", Text.money(gain, symbol), "counterparty", safe(received.counterpartyName()),
-                "source", received.source()));
+        alerter.alert(messages.get("alerts.item-gain", "player", shown(received.playerName()),
+                "amount", Text.money(gain, symbol), "counterparty", shown(received.counterpartyName()),
+                "source", Text.literal(received.source())));
     }
 
     /**
@@ -147,18 +190,13 @@ public final class AbuseMonitor {
      */
     public void youngSale(MoneyEvent coins, double itemsWorth) {
         String symbol = plugin.getConfig().getString("currency-symbol", "$");
-        Runnable alert = () -> {
+        withAge(coins.player(), () -> {
             if (isYoung(knownAge(coins.player()))) {
-                alerter.alert(messages.get("alerts.young-sale", "player", safe(coins.playerName()),
+                alerter.alert(messages.get("alerts.young-sale", "player", shown(coins.playerName()),
                         "amount", Text.money(coins.amount(), symbol), "worth", Text.money(itemsWorth, symbol),
-                        "counterparty", safe(coins.counterpartyName()), "source", coins.source()));
+                        "counterparty", shown(coins.counterpartyName()), "source", Text.literal(coins.source())));
             }
-        };
-        if (knownAge(coins.player()) == null) {
-            whenAgeLoaded(coins.player(), alert);
-            return;
-        }
-        alert.run();
+        });
     }
 
     /**
@@ -168,18 +206,42 @@ public final class AbuseMonitor {
     public void unpricedItems(UUID receiver, String receiverName, String giverName, int stacks, String source,
                               double paid) {
         String symbol = plugin.getConfig().getString("currency-symbol", "$");
-        Runnable alert = () -> {
+        withAge(receiver, () -> {
             if (isYoung(knownAge(receiver))) {
-                alerter.alert(messages.get("alerts.unpriced-items", "player", safe(receiverName),
-                        "count", String.valueOf(stacks), "counterparty", safe(giverName), "source", source,
+                alerter.alert(messages.get("alerts.unpriced-items", "player", shown(receiverName),
+                        "count", String.valueOf(stacks), "counterparty", shown(giverName),
+                        "source", Text.literal(source),
                         "paid", Text.money(paid, symbol)));
             }
-        };
-        if (knownAge(receiver) == null) {
-            whenAgeLoaded(receiver, alert);
+        });
+    }
+
+    /**
+     * A player who came out {@code gain} ahead of the priced part of a trade, in which they also gave
+     * items nobody can price. Those items may well be worth the difference, so it is never flagged, but one
+     * worthless item must not hide a large transfer: announced from {@code detection.large-transaction}
+     * for everyone and from {@code detection.young-incoming-transfer} for a young account.
+     */
+    public void paidWithUnpriced(UUID receiver, String receiverName, String giverName, String source, double gain,
+                                 int unpricedStacks) {
+        if (!(gain > 0)) {
             return;
         }
-        alert.run();
+        double large = plugin.getConfig().getDouble("detection.large-transaction", 100_000_000.0);
+        double youngLimit = plugin.getConfig().getDouble("detection.young-incoming-transfer", 50_000_000.0);
+        Runnable alert = () -> alerter.alert(messages.get("alerts.unpriced-payment", "player", shown(receiverName),
+                "amount", Text.money(gain, plugin.getConfig().getString("currency-symbol", "$")),
+                "count", String.valueOf(unpricedStacks), "counterparty", shown(giverName),
+                "source", Text.literal(source)));
+        if (large > 0 && gain >= large) {
+            alert.run();
+        } else if (youngLimit > 0 && gain >= youngLimit) {
+            withAge(receiver, () -> {
+                if (isYoung(knownAge(receiver))) {
+                    alert.run();
+                }
+            });
+        }
     }
 
     private void incomingChecks(MoneyEvent event, long now, String symbol, boolean young) {
@@ -190,8 +252,8 @@ public final class AbuseMonitor {
             String counterparty = safe(event.counterpartyName());
             raise(event.player(), event.playerName(), "young-incoming",
                     "New account received " + amount + " from " + counterparty + " via " + event.source(),
-                    messages.get("reasons.young-incoming", "amount", amount, "counterparty", counterparty,
-                            "source", event.source()));
+                    messages.get("reasons.young-incoming", "amount", amount, "counterparty", Text.literal(counterparty),
+                            "source", Text.literal(event.source())));
         }
 
         // young accounts only, so no windows build up for veterans
@@ -241,7 +303,7 @@ public final class AbuseMonitor {
         String receiver = safe(event.playerName());
         String detail = amount + " moved " + payer + " -> " + receiver + " within " + windowMinutes
                 + "m (possible collusion)";
-        String[] values = {"amount", amount, "payer", payer, "receiver", receiver,
+        String[] values = {"amount", amount, "payer", Text.literal(payer), "receiver", Text.literal(receiver),
                 "minutes", String.valueOf(windowMinutes)};
         raise(event.player(), event.playerName(), "collusion", "Received: " + detail,
                 messages.get("reasons.collusion-received", values));
@@ -292,6 +354,7 @@ public final class AbuseMonitor {
         long pairSeconds = Math.max(1L, plugin.getConfig().getLong("detection.counterparty.window-minutes", 60L)) * 60L;
         pruneStale(velocityWindows, now, velocitySeconds);
         pruneStale(pairWindows, now, pairSeconds);
+        largeAlerts.values().removeIf(alert -> now - alert.time() > SAME_TRANSFER_SECONDS);
     }
 
     /**
@@ -306,18 +369,98 @@ public final class AbuseMonitor {
             return false;
         }
         AccountAge age = knownAge(uuid);
-        if (age == null) {
-            if (Bukkit.isPrimaryThread()) {
-                whenAgeLoaded(uuid, () -> { });
-            }
-            return false;
+        if (!settled(uuid, age) && Bukkit.isPrimaryThread()) {
+            whenAgeLoaded(uuid, () -> { });
         }
-        return isYoung(age);
+        if (age == null) {
+            // what this server alone knows, until the other servers' part has been read
+            age = localAge(uuid);
+        }
+        return age != null && isYoung(age);
     }
 
-    /** Remembers a leaving player's age so later payments to them while offline need no disk read. */
-    public void rememberAge(Player player) {
-        offlineAges.put(player.getUniqueId(), ageOf(player));
+    /**
+     * A player joined: on a shared database, notes this server's view of the account there and reads what
+     * the other servers know, so the first payment does not have to wait for it.
+     */
+    public void joined(Player player) {
+        if (!ledger.shared()) {
+            return;
+        }
+        UUID uuid = player.getUniqueId();
+        sessions.put(uuid, clock.instant().getEpochSecond());
+        AccountAge local = ageOf(player);
+        try {
+            plugin.getServer().getScheduler().runTaskAsynchronously(plugin,
+                    () -> remember(uuid, ledger.saveAccount(uuid, local.firstPlayed(), local.playtimeTicks() / 20L, 0L)));
+        } catch (IllegalPluginAccessException | IllegalStateException disabled) {
+            // shutting down
+        }
+    }
+
+    /** A player left: remembers their age so later payments to them while offline need no disk read. */
+    public void left(Player player) {
+        UUID uuid = player.getUniqueId();
+        AccountAge local = ageOf(player);
+        offlineAges.put(uuid, local);
+        if (!ledger.shared()) {
+            return;
+        }
+        long played = endSession(uuid);
+        try {
+            plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> remember(uuid,
+                    ledger.saveAccount(uuid, local.firstPlayed(), local.playtimeTicks() / 20L, played)));
+        } catch (IllegalPluginAccessException | IllegalStateException disabled) {
+            // shutting down: savePlaying has the players who were online
+        }
+    }
+
+    /** Saves the playing time of everyone still online. Call on disable, on the main thread. */
+    public void savePlaying() {
+        if (!ledger.shared() || ledger.away()) {
+            return; // with the database away each write would hold the shutdown for a connection timeout
+        }
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            AccountAge local = ageOf(player);
+            if (ledger.saveAccount(player.getUniqueId(), local.firstPlayed(), local.playtimeTicks() / 20L,
+                    endSession(player.getUniqueId())) == null) {
+                return;
+            }
+        }
+    }
+
+    private long endSession(UUID uuid) {
+        Long since = sessions.remove(uuid);
+        return since == null ? 0L : Math.max(0L, clock.instant().getEpochSecond() - since);
+    }
+
+    private void remember(UUID uuid, Ledger.Account account) {
+        long now = clock.instant().getEpochSecond();
+        // unreadable: go by what this server knows, and look again soon
+        networkAges.put(uuid, account == null
+                ? new NetworkAge(0L, 0L, now - NETWORK_AGE_SECONDS + NETWORK_AGE_RETRY_SECONDS)
+                : new NetworkAge(account.firstPlayed(), account.playSeconds(), now));
+    }
+
+    // Runs now when the age is known well enough to judge, otherwise once it has been read.
+    private void withAge(UUID uuid, Runnable check) {
+        if (settled(uuid, knownAge(uuid))) {
+            check.run();
+        } else {
+            whenAgeLoaded(uuid, check);
+        }
+    }
+
+    // An account past the young limits stays past them, so only a young one's network age goes stale.
+    private boolean settled(UUID uuid, AccountAge age) {
+        if (age == null) {
+            return false;
+        }
+        if (!ledger.shared() || !isYoung(age)) {
+            return true;
+        }
+        NetworkAge network = networkAges.get(uuid);
+        return network != null && clock.instant().getEpochSecond() - network.loadedAt() < NETWORK_AGE_SECONDS;
     }
 
     private static AccountAge ageOf(OfflinePlayer player) {
@@ -325,7 +468,7 @@ public final class AbuseMonitor {
         return new AccountAge(firstPlayed, firstPlayed > 0L ? player.getStatistic(Statistic.PLAY_ONE_MINUTE) : 0L);
     }
 
-    // Main thread only, like the waiting map: the async read hands its result back with runTask.
+    // Main thread only, like the waiting map and the queued checks: the async read hands its result back with runTask.
     private void whenAgeLoaded(UUID uuid, Runnable then) {
         List<Runnable> queue = waitingForAge.get(uuid);
         if (queue != null) {
@@ -337,18 +480,26 @@ public final class AbuseMonitor {
         queue = new ArrayList<>();
         queue.add(then);
         waitingForAge.put(uuid, queue);
+        boolean readLocal = localAge(uuid) == null;
         try {
             plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
-                AccountAge age;
-                try {
-                    age = ageOf(Bukkit.getOfflinePlayer(uuid));
-                } catch (RuntimeException failed) {
-                    age = new AccountAge(0L, 0L); // unreadable: treated as brand new, as before
+                AccountAge age = null;
+                if (readLocal) {
+                    try {
+                        age = ageOf(Bukkit.getOfflinePlayer(uuid));
+                    } catch (RuntimeException failed) {
+                        age = new AccountAge(0L, 0L); // unreadable: treated as brand new, as before
+                    }
+                }
+                if (ledger.shared()) {
+                    remember(uuid, ledger.account(uuid));
                 }
                 AccountAge loaded = age;
                 try {
                     plugin.getServer().getScheduler().runTask(plugin, () -> {
-                        offlineAges.put(uuid, loaded);
+                        if (loaded != null) {
+                            offlineAges.put(uuid, loaded);
+                        }
                         List<Runnable> waiting = waitingForAge.remove(uuid);
                         if (waiting != null) {
                             for (Runnable check : waiting) {
@@ -389,7 +540,7 @@ public final class AbuseMonitor {
         if (ledger.isFlaggedFast(uuid, type) || !pendingFlags.add(key)) {
             return;
         }
-        String safeName = safe(name);
+        String storedName = safe(name);
         long now = clock.instant().getEpochSecond();
         long clearedBefore = ledger.clearedAt(uuid);
         plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
@@ -399,9 +550,9 @@ public final class AbuseMonitor {
                     return;
                 }
                 // a flag another server sharing the database already raised was announced there
-                if (ledger.saveFlag(new Flag(uuid, safeName, type, storedReason, now)) == Ledger.FlagSave.CREATED) {
+                if (ledger.saveFlag(new Flag(uuid, storedName, type, storedReason, now)) == Ledger.FlagSave.CREATED) {
                     plugin.getServer().getScheduler().runTask(plugin, () -> alerter.alert(
-                            messages.get("alerts.flagged", "player", safeName, "reason", shownReason)));
+                            messages.get("alerts.flagged", "player", shown(name), "reason", shownReason)));
                 }
             } finally {
                 pendingFlags.remove(key);
@@ -409,7 +560,27 @@ public final class AbuseMonitor {
         });
     }
 
+    // The account's age as far as it is known, across every server sharing the database; null while a part
+    // that could change the answer has not been read.
     private AccountAge knownAge(UUID uuid) {
+        AccountAge local = localAge(uuid);
+        if (local == null || !ledger.shared() || !isYoung(local)) {
+            return local; // time on other servers can only add to what makes this one old enough
+        }
+        NetworkAge network = networkAges.get(uuid);
+        if (network == null) {
+            return null;
+        }
+        long firstPlayed = local.firstPlayed() <= 0L ? network.firstPlayed()
+                : network.firstPlayed() <= 0L ? local.firstPlayed()
+                : Math.min(local.firstPlayed(), network.firstPlayed());
+        Long session = sessions.get(uuid);
+        long playing = session == null ? 0L : Math.max(0L, clock.instant().getEpochSecond() - session);
+        return new AccountAge(firstPlayed,
+                Math.max(local.playtimeTicks(), (network.playSeconds() + playing) * 20L));
+    }
+
+    private AccountAge localAge(UUID uuid) {
         Player online = Bukkit.getPlayer(uuid);
         return online != null ? ageOf(online) : offlineAges.get(uuid);
     }
@@ -443,5 +614,10 @@ public final class AbuseMonitor {
 
     private static String safe(String name) {
         return name == null ? "Unknown" : name;
+    }
+
+    // a name as it goes into a chat line: whatever colour codes it holds show as typed
+    private static String shown(String name) {
+        return Text.literal(safe(name));
     }
 }

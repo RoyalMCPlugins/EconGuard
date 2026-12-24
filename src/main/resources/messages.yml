@@ -83,6 +83,10 @@ alerts:
   # A young account was paid at least detection.young-incoming-transfer for items worth about that much.
   # The sale is fair on its face, so it is an alert, not a flag. %worth% is the priced items it gave.
   young-sale: "&c[EconGuard] &e%player% &7(new account) was paid &f%amount% &7by &f%counterparty% &7for items worth ~&f%worth% &7via %source%. Review: &f/econguard pair %player% %counterparty%"
+  # A trade left %player% %amount% ahead of its priced part, and they also gave items nobody can price.
+  # Those may be worth the difference or worth nothing, so it is an alert, not a flag. From
+  # detection.large-transaction, or detection.young-incoming-transfer for a young account.
+  unpriced-payment: "&c[EconGuard] &e%player% &7came out &f%amount% &7ahead of &f%counterparty% &7via %source%, not counting &f%count% &7unpriced item stack(s) they gave. Review: &f/econguard pair %player% %counterparty%"
   # Only with detection.item-transfers.count-as-money off: a trade left %player% this far ahead in item value.
   item-gain: "&c[EconGuard] &e%player% &7came out &f%amount% &7ahead in items from &f%counterparty% &7via %source%"
   # %reason% is one of the reasons below.
