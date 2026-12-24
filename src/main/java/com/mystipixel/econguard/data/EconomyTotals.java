@@ -20,7 +20,7 @@ import java.util.TreeMap;
 /**
  * Money per day, source and action, added up as the ledger rows are written: the ledger itself is pruned,
  * so it cannot answer what a week looked like. Each server adds to rows of its own, so servers sharing a
- * database never wait for each other here.
+ * database hardly ever wait for each other here.
  */
 public final class EconomyTotals {
 
@@ -69,7 +69,7 @@ public final class EconomyTotals {
     }
 
     /** Adds money rows to their day. Call in the transaction that writes them. */
-    static void add(Connection connection, String serverId, List<MoneyEvent> events, List<Long> times)
+    static void add(Connection connection, boolean mysql, String serverId, List<MoneyEvent> events, List<Long> times)
             throws SQLException {
         Map<Key, double[]> totals = new TreeMap<>();
         for (int i = 0; i < events.size(); i++) {
@@ -84,20 +84,20 @@ public final class EconomyTotals {
         if (totals.isEmpty()) {
             return;
         }
-        try (PreparedStatement update = connection.prepareStatement("""
-                UPDATE econguard_daily SET money_in = money_in + ?, money_out = money_out + ?,
-                       count_in = count_in + ?, count_out = count_out + ?
-                WHERE day = ? AND server_id = ? AND source = ? AND action = ? AND transfer = ?""");
-             PreparedStatement insert = connection.prepareStatement("""
+        String upsert = """
                 INSERT INTO econguard_daily (money_in, money_out, count_in, count_out,
                                              day, server_id, source, action, transfer)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""")) {
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """ + (mysql ? """
+                ON DUPLICATE KEY UPDATE money_in = money_in + VALUES(money_in), money_out = money_out + VALUES(money_out),
+                    count_in = count_in + VALUES(count_in), count_out = count_out + VALUES(count_out)""" : """
+                ON CONFLICT (day, server_id, source, action, transfer) DO UPDATE SET
+                    money_in = money_in + excluded.money_in, money_out = money_out + excluded.money_out,
+                    count_in = count_in + excluded.count_in, count_out = count_out + excluded.count_out""");
+        try (PreparedStatement statement = connection.prepareStatement(upsert)) {
             for (Map.Entry<Key, double[]> entry : totals.entrySet()) {
-                bind(update, serverId, entry.getKey(), entry.getValue());
-                if (update.executeUpdate() == 0) {
-                    bind(insert, serverId, entry.getKey(), entry.getValue());
-                    insert.executeUpdate();
-                }
+                bind(statement, serverId, entry.getKey(), entry.getValue());
+                statement.executeUpdate();
             }
         }
     }

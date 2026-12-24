@@ -183,11 +183,12 @@ the permission are told the pending flag count when they join.
 
 - **Paid out by the server** (faucets): money players received from no other player, such as bazaar sales, bank
   interest and job pay.
-- **Taken out by the server** (sinks): money players paid to no other player, plus what a payment between
-  players lost on the way (an auction's tax shows as "auction fees and taxes"). A bid counts there until its
-  auction ends or the bid is returned.
+- **Taken out by the server** (sinks): money players paid to no other player, such as bazaar purchases and
+  bank upgrades.
 - **Net change:** the first less the second. Steadily and strongly positive means prices or rewards are inflating
   the economy.
+- **Paid between players**, and what is **still on its way**: open bids and sales the seller has not collected
+  yet. A tax the selling plugin does not report ends up there too. Neither is part of the net change.
 
 It covers what plugins report to EconGuard, not every coin on the server. Moving your own money into and out of
 the bank is neither; `economy.own-money` lists those actions. The totals are kept apart from the ledger for 400
@@ -317,8 +318,9 @@ clear, the staff member and note. Servers sharing a database each fire it for th
   rings, and it's the one that goes quietly dead if the field is left null. A shop purchase has no
   counterparty (the server is); a `/pay` or an auction sale absolutely does.
 
-- **Name the action for what happened.** It is the line staff read in the economy report. End it in `refund`,
-  with no counterparty, when a player only gets their own money back.
+- **Name the action for what happened.** It is the line staff read in the economy report. When a player only
+  gets their own money back, use the first action's name with `-refund` behind it and no counterparty
+  (`buy` and `buy-refund`). Report a fee or tax as its own outgoing event with no counterparty.
 
 Add it as a `provided` dependency and `softdepend: [EconGuard]` in your `plugin.yml`.
 

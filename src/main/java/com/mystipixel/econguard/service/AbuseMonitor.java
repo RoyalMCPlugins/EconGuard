@@ -141,6 +141,7 @@ public final class AbuseMonitor {
         double largeThreshold = largeThreshold(event.source());
         if (largeThreshold > 0 && event.amount() >= largeThreshold && !otherSideAnnounced(event, now)
                 && !coolingDown(event.player(), now)) {
+            rememberSide(event, now);
             String party = event.hasCounterparty()
                     ? messages.get("alerts.large-transaction-party", "counterparty", shown(event.counterpartyName())) : "";
             alerter.alert(messages.get("alerts.large-transaction", "player", shown(event.playerName()),
@@ -188,16 +189,25 @@ public final class AbuseMonitor {
         if (!event.hasCounterparty()) {
             return false;
         }
-        String key = (event.incoming() ? event.counterparty() + ">" + event.player()
-                : event.player() + ">" + event.counterparty()) + ":" + event.source();
+        String key = transferKey(event);
         LargeAlert other = largeAlerts.get(key);
         if (other != null && other.incoming() != event.incoming() && now - other.time() <= SAME_TRANSFER_SECONDS
                 && (event.incoming() ? event.amount() <= other.amount() : event.amount() >= other.amount())) {
             largeAlerts.remove(key);
             return true;
         }
-        largeAlerts.put(key, new LargeAlert(now, event.amount(), event.incoming()));
         return false;
+    }
+
+    private void rememberSide(MoneyEvent event, long now) {
+        if (event.hasCounterparty()) {
+            largeAlerts.put(transferKey(event), new LargeAlert(now, event.amount(), event.incoming()));
+        }
+    }
+
+    private static String transferKey(MoneyEvent event) {
+        return (event.incoming() ? event.counterparty() + ">" + event.player()
+                : event.player() + ">" + event.counterparty()) + ":" + event.source();
     }
 
     // A player's own money coming back (an outbid auction): nobody paid them, so it is no gain.
@@ -257,7 +267,7 @@ public final class AbuseMonitor {
         if (!(gain > 0)) {
             return;
         }
-        double large = plugin.getConfig().getDouble("detection.large-transaction", 100_000_000.0);
+        double large = largeThreshold(source);
         double youngLimit = plugin.getConfig().getDouble("detection.young-incoming-transfer", 50_000_000.0);
         Runnable alert = () -> alerter.alert(messages.get("alerts.unpriced-payment", "player", shown(receiverName),
                 "amount", Text.money(gain, plugin.getConfig().getString("currency-symbol", "$")),

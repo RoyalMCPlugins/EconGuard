@@ -55,6 +55,8 @@ public final class Ledger {
     private static final long PRUNE_OVERLAP_SECONDS = 3600;
 
     private static final int FLUSH_BATCH_CAP = 2000;
+    private static final int MYSQL_DEADLOCK = 1213;
+    private static final int DEADLOCK_ATTEMPTS = 3;
     private static final String SQLITE_FLAGS_DDL = """
             CREATE TABLE IF NOT EXISTS %s (
                 uuid TEXT NOT NULL,
@@ -585,14 +587,8 @@ public final class Ledger {
         try (Connection connection = connection()) {
             boolean previousAutoCommit = connection.getAutoCommit();
             connection.setAutoCommit(false);
-            try (PreparedStatement statement = connection.prepareStatement(INSERT_SQL)) {
-                for (Queued row : batch) {
-                    bindInsert(statement, row.event(), row.time(), row.kind());
-                    statement.addBatch();
-                }
-                statement.executeBatch();
-                addToTotals(connection, batch);
-                connection.commit();
+            try {
+                insertBatch(connection, batch);
                 databaseBack();
             } catch (SQLException exception) {
                 connection.rollback();
@@ -625,6 +621,27 @@ public final class Ledger {
             return false;
         }
         return true;
+    }
+
+    private void insertBatch(Connection connection, List<Queued> batch) throws SQLException {
+        for (int attempt = 1; ; attempt++) {
+            try (PreparedStatement statement = connection.prepareStatement(INSERT_SQL)) {
+                for (Queued row : batch) {
+                    bindInsert(statement, row.event(), row.time(), row.kind());
+                    statement.addBatch();
+                }
+                statement.executeBatch();
+                addToTotals(connection, batch);
+                connection.commit();
+                return;
+            } catch (SQLException exception) {
+                // two servers got in each other's way: nothing is wrong with the database, so go again at once
+                if (exception.getErrorCode() != MYSQL_DEADLOCK || !mysql() || attempt == DEADLOCK_ATTEMPTS) {
+                    throw exception;
+                }
+                connection.rollback();
+            }
+        }
     }
 
     // A value the database refuses (too long, bad number, constraint), as opposed to a lock or a lost connection.
@@ -691,7 +708,7 @@ public final class Ledger {
                 times.add(row.time());
             }
         }
-        EconomyTotals.add(connection, serverId, events, times);
+        EconomyTotals.add(connection, mysql(), serverId, events, times);
     }
 
     // Rows the database refused (too long, bad value): retried a few times, then dropped with a warning.
@@ -1165,10 +1182,6 @@ public final class Ledger {
         try {
             FlagSave saved = db.inTransaction(tx -> {
                 Connection connection = tx.connection();
-                long cleared = lastClear(connection, flag.player());
-                if (cleared > clearedBefore && cleared >= flag.timestamp()) {
-                    return FlagSave.CLEARED;
-                }
                 try (PreparedStatement insert = connection.prepareStatement(tx.dialect().insertIgnore()
                         + " INTO flags (uuid, username, type, reason, created_at) VALUES (?, ?, ?, ?, ?)")) {
                     insert.setString(1, flag.player().toString());
@@ -1177,7 +1190,18 @@ public final class Ledger {
                     insert.setString(4, flag.reason());
                     insert.setLong(5, flag.timestamp());
                     if (insert.executeUpdate() > 0) {
-                        return FlagSave.CREATED;
+                        // looked up after the insert, which waits for a clear another server has under way
+                        long cleared = lastClear(connection, flag.player(), tx.dialect().forUpdate());
+                        if (cleared <= clearedBefore || cleared < flag.timestamp()) {
+                            return FlagSave.CREATED;
+                        }
+                        try (PreparedStatement undo = connection.prepareStatement(
+                                "DELETE FROM flags WHERE uuid = ? AND type = ?")) {
+                            undo.setString(1, flag.player().toString());
+                            undo.setString(2, flag.type());
+                            undo.executeUpdate();
+                        }
+                        return FlagSave.CLEARED;
                     }
                 }
                 try (PreparedStatement statement = connection.prepareStatement(update)) {
@@ -1200,9 +1224,10 @@ public final class Ledger {
         }
     }
 
-    private static long lastClear(Connection connection, UUID uuid) throws SQLException {
+    // lock: a locking read also sees what was committed after this transaction started
+    private static long lastClear(Connection connection, UUID uuid, String lock) throws SQLException {
         try (PreparedStatement select = connection.prepareStatement(
-                "SELECT MAX(cleared_at) FROM flag_history WHERE uuid = ?")) {
+                "SELECT cleared_at FROM flag_history WHERE uuid = ? ORDER BY cleared_at DESC LIMIT 1" + lock)) {
             select.setString(1, uuid.toString());
             try (ResultSet rs = select.executeQuery()) {
                 return rs.next() ? rs.getLong(1) : 0L;
@@ -1282,7 +1307,7 @@ public final class Ledger {
                 }
                 if (held.isEmpty()) {
                     // another server may have cleared it a moment ago: its clear starts the windows over here too
-                    elsewhere[0] = lastClear(connection, uuid);
+                    elsewhere[0] = lastClear(connection, uuid, "");
                     return held;
                 }
                 saveCleared(connection, held);
@@ -1343,8 +1368,12 @@ public final class Ledger {
                 return held;
             });
             cleared.forEach(flag -> noteCleared(flag.flag().player(), now));
-            readClears().forEach(this::noteCleared); // flags another server cleared since the last refresh
             changeFlags(java.util.Map::clear);
+            try {
+                readClears().forEach(this::noteCleared); // flags another server cleared since the last refresh
+            } catch (SQLException exception) {
+                plugin.getLogger().warning("Could not read the latest flag clears: " + exception.getMessage());
+            }
             return cleared;
         } catch (SQLException exception) {
             plugin.getLogger().severe("Could not clear flags: " + exception.getMessage());

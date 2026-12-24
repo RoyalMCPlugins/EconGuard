@@ -76,18 +76,33 @@ class EconomyReportTest {
     }
 
     @Test
-    void whatAnAuctionKeepsIsASinkAndAnOutbidPlayersMoneyIsNot() {
-        // two bids on one auction, the first returned; the seller gets the second less 5%
-        EconomyReport report = EconomyReport.of(List.of(
-                out(MON, "auction", "bid", true, 300), in(MON, "auction", "bid-refund", false, 100),
-                in(TUE, "auction", "auction-sale", true, 190),
-                out(MON, "pay", "sent", true, 70), in(MON, "pay", "received", true, 70)), List.of());
+    void anAuctionsMoneyOnItsWayIsNotSpent() {
+        EconomyTotals.Day firstBid = out(MON, "auction", "bid", true, 300);
+        EconomyTotals.Day returned = in(MON, "auction", "bid-refund", false, 100);
+        EconomyTotals.Day sale = in(TUE, "auction", "auction-sale", true, 200);
+
+        EconomyReport monday = EconomyReport.of(List.of(firstBid, returned), List.of());
+        assertEquals(0, monday.totalRemoved());
+        assertEquals(200, monday.held());
+        assertEquals(0, monday.betweenPlayers());
+        assertTrue(monday.netByDay().isEmpty());
+
+        EconomyReport tuesday = EconomyReport.of(List.of(sale), List.of());
+        assertEquals(-200, tuesday.held());
+        assertEquals(200, tuesday.betweenPlayers());
+
+        EconomyReport both = EconomyReport.of(List.of(firstBid, returned, sale), List.of());
+        assertEquals(0, both.held());
+        assertEquals(200, both.betweenPlayers());
+    }
+
+    @Test
+    void aRefundedPurchaseWasNotSpent() {
+        EconomyReport report = EconomyReport.of(List.of(out(MON, "shop", "buy", false, 100),
+                out(MON, "shop", "rent", false, 5), in(MON, "shop", "buy-refund", false, 40)), List.of());
+        assertEquals(65, report.totalRemoved());
         assertEquals(0, report.totalCreated());
-        assertEquals(1, report.removed().size());
-        assertTrue(report.removed().get(0).fees());
-        assertEquals(10, report.totalRemoved(), 0.001);
-        assertEquals(260, report.betweenPlayers(), 0.001);
-        assertEquals(-10, report.netByDay().values().stream().mapToDouble(d -> d).sum(), 0.001);
+        assertEquals(-65, report.netByDay().get(MON));
     }
 
     private final Ledger ledger = mock(Ledger.class);

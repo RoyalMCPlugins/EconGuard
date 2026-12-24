@@ -7,9 +7,11 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -17,66 +19,72 @@ import java.util.TreeMap;
  * out (sinks), and what only moved between players.
  *
  * @param created what the server paid players, by source and action, largest first
- * @param removed what players paid the server, by source and action, largest first; the part of a payment
- *                between players that never reached the receiver counts here as that source's fees
- * @param betweenPlayers what players paid each other
+ * @param removed what players paid the server, by source and action, largest first
+ * @param betweenPlayers what players received from each other
+ * @param held what players paid each other less what arrived: a bid on an auction still running, a sale not
+ *             collected yet, a tax nobody reported. Negative when more of it arrived in these days than was
+ *             paid. Not part of the net change, since most of it reaches a player later
  * @param netByDay created less removed, for each day with any movement
  */
-public record EconomyReport(List<Line> created, List<Line> removed, double betweenPlayers,
+public record EconomyReport(List<Line> created, List<Line> removed, double betweenPlayers, double held,
                             Map<LocalDate, Double> netByDay) {
 
-    /** @param fees not an action of its own, but what went missing between payer and receiver */
-    public record Line(String source, String action, double amount, long count, boolean fees) {
+    private static final String REFUND = "-refund";
+
+    public record Line(String source, String action, double amount, long count) {
     }
 
     /** @param ownMoney {@code source/action} patterns, {@code *} for anything, that only move a player's own money */
     public static EconomyReport of(List<EconomyTotals.Day> rows, Collection<String> ownMoney) {
         List<String[]> ignored = patterns(ownMoney);
+        List<EconomyTotals.Day> counted = rows.stream()
+                .filter(row -> !matches(ignored, row.source(), row.action())).toList();
+        Set<String> sinks = new HashSet<>();
+        for (EconomyTotals.Day row : counted) {
+            if (!row.transfer() && row.out() > 0) {
+                sinks.add(row.source() + "/" + row.action());
+            }
+        }
         Map<String, Line> created = new HashMap<>();
         Map<String, Line> removed = new HashMap<>();
         Map<LocalDate, Double> net = new TreeMap<>();
-        // source -> {paid by players to players, received, returned}
-        Map<String, double[]> transfers = new TreeMap<>();
-        Map<String, Map<LocalDate, Double>> missing = new HashMap<>();
         double between = 0;
-        for (EconomyTotals.Day row : rows) {
-            if (matches(ignored, row.source(), row.action())) {
+        double held = 0;
+        for (EconomyTotals.Day row : counted) {
+            if (row.transfer()) {
+                between += row.in();
+                held += row.out() - row.in();
                 continue;
             }
-            // a returned bid: it was paid to a player when it was placed, so it comes off that
-            boolean refund = !row.transfer() && row.in() > 0 && row.action().endsWith("refund");
-            if (row.transfer() || refund) {
-                double[] sum = transfers.computeIfAbsent(row.source(), s -> new double[3]);
-                sum[0] += row.transfer() ? row.out() : 0;
-                sum[1] += row.transfer() ? row.in() : 0;
-                sum[2] += refund ? row.in() : 0;
-                missing.computeIfAbsent(row.source(), s -> new HashMap<>())
-                        .merge(row.day(), row.out() - row.in(), Double::sum);
-                continue;
+            double in = row.in();
+            if (in > 0 && row.action().endsWith("refund")) {
+                String refunded = row.action().endsWith(REFUND)
+                        ? row.action().substring(0, row.action().length() - REFUND.length()) : "";
+                if (sinks.contains(row.source() + "/" + refunded)) {
+                    // paid to the server and given back: that much less was spent
+                    add(removed, row.source(), refunded, -in, 0);
+                    net.merge(row.day(), in, Double::sum);
+                } else {
+                    // paid to a player and given back, like an outbid player's bid
+                    held -= in;
+                }
+                in = 0;
             }
-            if (row.in() > 0) {
-                add(created, row, row.in(), row.inCount());
+            if (in > 0) {
+                add(created, row.source(), row.action(), in, row.inCount());
             }
             if (row.out() > 0) {
-                add(removed, row, row.out(), row.outCount());
+                add(removed, row.source(), row.action(), row.out(), row.outCount());
             }
-            net.merge(row.day(), row.in() - row.out(), Double::sum);
-        }
-        for (Map.Entry<String, double[]> entry : transfers.entrySet()) {
-            double[] sum = entry.getValue();
-            between += sum[1] > 0 ? sum[1] : Math.max(0, sum[0] - sum[2]);
-            double fees = sum[0] - sum[2] - sum[1];
-            // only when both sides are reported; a bid still running shows here until its auction ends
-            if (sum[0] > 0 && sum[1] > 0 && fees >= 0.01) {
-                removed.put(entry.getKey() + "/fees", new Line(entry.getKey(), "", fees, 0, true));
-                missing.get(entry.getKey()).forEach((day, amount) -> net.merge(day, -amount, Double::sum));
+            if (in > 0 || row.out() > 0) {
+                net.merge(row.day(), in - row.out(), Double::sum);
             }
         }
-        return new EconomyReport(sorted(created), sorted(removed), between, net);
+        return new EconomyReport(sorted(created), sorted(removed), between, Math.abs(held) < 0.01 ? 0 : held, net);
     }
 
     public boolean empty() {
-        return created.isEmpty() && removed.isEmpty() && betweenPlayers == 0;
+        return created.isEmpty() && removed.isEmpty() && betweenPlayers == 0 && held == 0;
     }
 
     public double totalCreated() {
@@ -87,9 +95,9 @@ public record EconomyReport(List<Line> created, List<Line> removed, double betwe
         return removed.stream().mapToDouble(Line::amount).sum();
     }
 
-    private static void add(Map<String, Line> lines, EconomyTotals.Day row, double amount, long count) {
-        lines.merge(row.source() + "/" + row.action(), new Line(row.source(), row.action(), amount, count, false),
-                (a, b) -> new Line(a.source(), a.action(), a.amount() + b.amount(), a.count() + b.count(), false));
+    private static void add(Map<String, Line> lines, String source, String action, double amount, long count) {
+        lines.merge(source + "/" + action, new Line(source, action, amount, count),
+                (a, b) -> new Line(source, action, a.amount() + b.amount(), a.count() + b.count()));
     }
 
     private static List<Line> sorted(Map<String, Line> lines) {

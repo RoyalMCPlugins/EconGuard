@@ -90,6 +90,9 @@ public final class EconomyDigest {
         lines.addAll(top(report.removed()));
         lines.add(messages.get("economy.net", "amount", signed(report.totalCreated() - report.totalRemoved())));
         lines.add(messages.get("economy.between-players", "amount", money(report.betweenPlayers())));
+        if (report.held() != 0) {
+            lines.add(messages.get("economy.held", "amount", signed(report.held())));
+        }
         lines.removeIf(String::isBlank);
         return lines;
     }
@@ -98,10 +101,8 @@ public final class EconomyDigest {
         List<String> lines = new ArrayList<>();
         for (EconomyReport.Line line : all.subList(0, Math.min(TOP, all.size()))) {
             String source = Text.literal(line.source());
-            lines.add(line.fees()
-                    ? messages.get("economy.fees", "source", source, "amount", money(line.amount()))
-                    : messages.get("economy.line", "source", source, "action", Text.literal(line.action()),
-                            "amount", money(line.amount()), "count", String.valueOf(line.count())));
+            lines.add(messages.get("economy.line", "source", source, "action", Text.literal(line.action()),
+                    "amount", money(line.amount()), "count", String.valueOf(line.count())));
         }
         if (all.size() > TOP) {
             double rest = all.subList(TOP, all.size()).stream().mapToDouble(EconomyReport.Line::amount).sum();

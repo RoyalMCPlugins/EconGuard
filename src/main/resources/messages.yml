@@ -96,11 +96,12 @@ economy:
   removed: "&7Taken out by the server: &c%amount%"
   # %count% is how many payments
   line: "&8  %source%/%action%: &f%amount% &8(%count%)"
-  # What a payment between players lost on the way: an auction tax, for example.
-  fees: "&8  %source% fees and taxes: &f%amount%"
   rest: "&8  %count% more: &f%amount%"
   net: "&7Net change: &f%amount%"
   between-players: "&7Paid between players: &f%amount%"
+  # Paid by one player but not received by the other yet: open bids, sales to collect, a tax. Negative when
+  # more arrived than was paid in these days. Not counted in the net change.
+  held: "&7Still on its way between players: &f%amount%"
   by-day: "&7Net change by day:"
   day: "&8  %day%: &f%amount%"
 

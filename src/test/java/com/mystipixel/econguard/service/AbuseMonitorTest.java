@@ -606,6 +606,18 @@ class AbuseMonitorTest {
     }
 
     @Test
+    void aPayerOnCooldownDoesNotSilenceTheReceiver() {
+        config.set("detection.young-incoming-transfer", 0);
+        config.set("detection.large-transaction", 100.0);
+        config.set("detection.large-transaction-cooldown-seconds", 60);
+        monitor.analyze(MoneyEvent.builder(payer, "payer").source("shop").amount(500).build());
+        monitor.analyze(sent(900));
+        verify(alerter, times(1)).alert(anyString());
+        monitor.analyze(transfer(900));
+        verify(alerter, times(2)).alert(anyString());
+    }
+
+    @Test
     void raisingAndClearingAFlagFireEvents() {
         bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
         monitor.analyze(transfer(500));

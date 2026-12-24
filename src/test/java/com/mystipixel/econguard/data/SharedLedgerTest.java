@@ -478,6 +478,55 @@ class SharedLedgerTest {
         assertTrue(b.digestSent(today));
     }
 
+    // the save waits on the row a clear on another server is deleting, then must notice that clear
+    @Test
+    @EnabledIfEnvironmentVariable(named = "EG_TEST_MYSQL_PORT", matches = "[0-9]+")
+    void onMySqlASaveWaitingForAClearIsDropped() throws Exception {
+        String database = freshDatabase();
+        Ledger a = mysql("a", database);
+        a.saveFlag(flag("velocity", "x"));
+        Flag again = flag("velocity", "from the same money");
+        var result = new java.util.concurrent.atomic.AtomicReference<Ledger.FlagSave>();
+        Thread save = new Thread(() -> result.set(a.saveFlag(again, 0)));
+        try (Connection c = DriverManager.getConnection(mysqlUrl(database), user(), password());
+             Statement st = c.createStatement()) {
+            c.setAutoCommit(false);
+            st.executeUpdate("DELETE FROM flags");
+            st.executeUpdate("INSERT INTO flag_history (uuid, type, cleared_at) VALUES ('" + alt + "', 'velocity', "
+                    + again.timestamp() + ")");
+            save.start();
+            Thread.sleep(500);
+            c.commit();
+        }
+        save.join(10_000);
+        assertEquals(Ledger.FlagSave.CLEARED, result.get());
+        assertTrue(a.getFlags().isEmpty());
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "EG_TEST_MYSQL_PORT", matches = "[0-9]+")
+    void onMySqlServersWritingAtOnceLoseNothing() throws Exception {
+        String database = freshDatabase();
+        List<Ledger> servers = List.of(mysql("a", database), mysql("b", database), mysql("c", database));
+        List<Thread> threads = new ArrayList<>();
+        for (Ledger server : servers) {
+            threads.add(new Thread(() -> {
+                for (int i = 0; i < 40; i++) {
+                    server.record(MoneyEvent.builder(alt, "alt").source("s" + i).action("sell").amount(2).incoming(true).build());
+                    server.flush();
+                }
+            }));
+        }
+        threads.forEach(Thread::start);
+        for (Thread thread : threads) {
+            thread.join();
+        }
+        java.time.LocalDate today = java.time.LocalDate.now();
+        assertEquals(240.0, servers.get(0).economy(today.minusDays(1), today).stream()
+                .mapToDouble(EconomyTotals.Day::in).sum(), 0.001);
+        assertEquals(120, servers.get(0).countLedger());
+    }
+
     @Test
     void aRowTheDatabaseRefusesIsNotInTheTotals() throws Exception {
         Ledger a = sqlite("a");
