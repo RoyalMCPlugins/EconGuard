@@ -1,5 +1,6 @@
 package com.mystipixel.econguard.command;
 
+import com.mystipixel.econguard.EconGuardPlugin;
 import com.mystipixel.econguard.api.Flag;
 import com.mystipixel.econguard.api.MoneyEvent;
 import com.mystipixel.econguard.data.Ledger;
@@ -13,7 +14,7 @@ import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.RemoteConsoleCommandSender;
 import org.bukkit.command.TabCompleter;
-import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.entity.Player;
 
 import java.time.Instant;
 import java.time.ZoneId;
@@ -30,11 +31,11 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
     private static final int MAX_LIMIT = 50;
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("MM/dd HH:mm").withZone(ZoneId.systemDefault());
 
-    private final JavaPlugin plugin;
+    private final EconGuardPlugin plugin;
     private final EconGuardService service;
     private final MessageManager messages;
 
-    public EconGuardCommand(JavaPlugin plugin, EconGuardService service, MessageManager messages) {
+    public EconGuardCommand(EconGuardPlugin plugin, EconGuardService service, MessageManager messages) {
         this.plugin = plugin;
         this.service = service;
         this.messages = messages;
@@ -55,12 +56,7 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
             case "history" -> query(sender, () -> history(sender, args));
             case "pair" -> query(sender, () -> pair(sender, args));
             case "stats" -> query(sender, () -> stats(sender));
-            case "reload" -> {
-                plugin.reloadConfig();
-                new com.mystipixel.econguard.config.ConfigValidator(plugin).validate();
-                messages.reload();
-                messages.send(sender, "reloaded");
-            }
+            case "reload" -> plugin.reload(sender);
             default -> usage(sender);
         }
         return true;
@@ -75,6 +71,37 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
         } else {
             Bukkit.getScheduler().runTaskAsynchronously(plugin, task);
         }
+    }
+
+    // unknown: this server has never seen the account, so an empty answer is most likely a mistyped name
+    private record Target(UUID uuid, boolean unknown) {
+    }
+
+    // Local answers first. Only a name nobody here has used goes to getOfflinePlayer, which may ask Mojang.
+    private Target target(String name) {
+        Player online = Bukkit.getPlayerExact(name);
+        if (online != null) {
+            return new Target(online.getUniqueId(), false);
+        }
+        if (name.length() == 36) {
+            try {
+                return new Target(UUID.fromString(name), false);
+            } catch (IllegalArgumentException notAnId) {
+                // a name after all
+            }
+        }
+        OfflinePlayer cached = Bukkit.getOfflinePlayerIfCached(name);
+        if (cached != null) {
+            return new Target(cached.getUniqueId(), false);
+        }
+        // a player from another server sharing the ledger
+        for (Flag flag : service.getFlags()) {
+            if (name.equalsIgnoreCase(flag.playerName())) {
+                return new Target(flag.player(), false);
+            }
+        }
+        OfflinePlayer looked = Bukkit.getOfflinePlayer(name);
+        return new Target(looked.getUniqueId(), !looked.hasPlayedBefore());
     }
 
     // null after telling the sender: the limit is not a whole number from 1 to MAX_LIMIT
@@ -99,10 +126,12 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
     private void flags(CommandSender sender, String[] args) {
         if (args.length >= 2 && args[1].equalsIgnoreCase("clear")) {
             if (args.length >= 3) {
-                OfflinePlayer target = Bukkit.getOfflinePlayer(args[2]);
-                boolean cleared = service.clearFlag(target.getUniqueId(), sender.getName());
+                Target target = target(args[2]);
+                boolean cleared = service.clearFlag(target.uuid(), sender.getName());
                 if (cleared) {
                     messages.send(sender, "flags.cleared-one", "player", Text.literal(args[2]));
+                } else if (target.unknown()) {
+                    messages.send(sender, "unknown-player", "player", Text.literal(args[2]));
                 } else {
                     messages.send(sender, "flags.not-found", "player", Text.literal(args[2]));
                 }
@@ -135,9 +164,13 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
         if (limit == null) {
             return;
         }
-        OfflinePlayer target = Bukkit.getOfflinePlayer(args[1]);
-        List<Ledger.Row> history = service.historyRows(target.getUniqueId(), limit);
+        Target target = target(args[1]);
+        List<Ledger.Row> history = service.historyRows(target.uuid(), limit);
         if (history.isEmpty()) {
+            if (target.unknown()) {
+                messages.send(sender, "unknown-player", "player", Text.literal(args[1]));
+                return;
+            }
             messages.send(sender, "history.empty", "player", Text.literal(args[1]));
             return;
         }
@@ -170,22 +203,26 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
             messages.send(sender, "pair.usage");
             return;
         }
-        OfflinePlayer a = Bukkit.getOfflinePlayer(args[1]);
-        OfflinePlayer b = Bukkit.getOfflinePlayer(args[2]);
+        Target a = target(args[1]);
+        Target b = target(args[2]);
         Integer limit = limit(sender, args, 3);
         if (limit == null) {
             return;
         }
-        Map<UUID, double[]> totals = service.pairTotals(a.getUniqueId(), b.getUniqueId());
-        List<Ledger.Row> rows = service.pairRecentRows(a.getUniqueId(), b.getUniqueId(), limit);
+        Map<UUID, double[]> totals = service.pairTotals(a.uuid(), b.uuid());
+        List<Ledger.Row> rows = service.pairRecentRows(a.uuid(), b.uuid(), limit);
         if (totals.isEmpty() && rows.isEmpty()) {
+            if (a.unknown() || b.unknown()) {
+                messages.send(sender, "unknown-player", "player", Text.literal(a.unknown() ? args[1] : args[2]));
+                return;
+            }
             messages.send(sender, "pair.empty", "first", Text.literal(args[1]), "second", Text.literal(args[2]));
             return;
         }
         String symbol = plugin.getConfig().getString("currency-symbol", "$");
         messages.send(sender, "pair.header", "first", Text.literal(args[1]), "second", Text.literal(args[2]));
-        sendTotal(sender, args[1], totals.get(a.getUniqueId()), symbol);
-        sendTotal(sender, args[2], totals.get(b.getUniqueId()), symbol);
+        sendTotal(sender, args[1], totals.get(a.uuid()), symbol);
+        sendTotal(sender, args[2], totals.get(b.uuid()), symbol);
         for (Ledger.Row row : rows) {
             MoneyEvent event = row.event();
             String direction = event.incoming() ? messages.get("pair.incoming") : messages.get("pair.outgoing");

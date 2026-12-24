@@ -3,16 +3,15 @@ package com.mystipixel.econguard.data;
 import com.mystipixel.econguard.api.Flag;
 import com.mystipixel.econguard.api.MoneyEvent;
 import com.mystipixel.econguard.api.Sources;
+import com.mystipixel.royalcommon.storage.Database;
+import com.mystipixel.royalcommon.storage.DatabaseSettings;
 import com.mystipixel.royalcommon.storage.Lease;
 import com.mystipixel.royalcommon.storage.SchemaVersion;
 import com.mystipixel.royalcommon.storage.ServerId;
 import com.mystipixel.royalcommon.storage.TxRunner;
-import com.zaxxer.hikari.HikariConfig;
-import com.zaxxer.hikari.HikariDataSource;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.plugin.java.JavaPlugin;
 
-import java.io.File;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -28,6 +27,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.logging.Level;
+import javax.sql.DataSource;
 
 /**
  * Audit ledger and flag registry over one HikariCP pool, SQLite or MySQL. {@link #record} only enqueues;
@@ -99,7 +99,9 @@ public final class Ledger {
     private final java.util.concurrent.atomic.AtomicLong flagChanges = new java.util.concurrent.atomic.AtomicLong();
 
     private Type type;
-    private HikariDataSource dataSource;
+    private Database database;
+    // null while closed
+    private volatile DataSource dataSource;
     private TxRunner db;
     private Lease lease;
     private String serverId;
@@ -114,75 +116,32 @@ public final class Ledger {
     public boolean connect() {
         try {
             ConfigurationSection storage = plugin.getConfig().getConfigurationSection("storage");
-            if (storage == null) {
-                storage = plugin.getConfig().createSection("storage");
-            }
-            String rawType = storage.getString("type", "SQLITE").toUpperCase(Locale.ROOT);
-            this.type = "MYSQL".equals(rawType) ? Type.MYSQL : Type.SQLITE;
-
-            HikariConfig hikari = new HikariConfig();
-            hikari.setPoolName("EconGuard");
-
-            if (type == Type.MYSQL) {
-                ConfigurationSection my = storage.getConfigurationSection("mysql");
-                if (my == null) {
-                    my = storage.createSection("mysql");
-                }
-                String host = my.getString("host", "localhost");
-                int port = my.getInt("port", 3306);
-                String database = my.getString("database", "econguard");
-                String props = my.getString("properties", "useSSL=false");
-                loadDriver("com.mysql.cj.jdbc.Driver");
-                hikari.setJdbcUrl("jdbc:mysql://" + host + ":" + port + "/" + database + "?" + props);
-                hikari.setDriverClassName("com.mysql.cj.jdbc.Driver");
-                hikari.setUsername(my.getString("username", "root"));
-                hikari.setPassword(my.getString("password", ""));
-                hikari.setMaximumPoolSize(Math.max(1, my.getInt("pool-size", 10)));
-            } else {
-                File dataFolder = plugin.getDataFolder();
-                if (!dataFolder.exists() && !dataFolder.mkdirs()) {
-                    plugin.getLogger().severe("Could not create data folder: " + dataFolder.getAbsolutePath());
-                    return false;
-                }
-                File file = new File(dataFolder, storage.getString("sqlite-file", "econguard.db"));
-                loadDriver("org.sqlite.JDBC");
-                hikari.setJdbcUrl("jdbc:sqlite:" + file.getAbsolutePath());
-                hikari.setDriverClassName("org.sqlite.JDBC");
-                // One connection: SQLite is single-writer, so a pool of 1 avoids SQLITE_BUSY entirely.
-                hikari.setMaximumPoolSize(SqliteSettings.POOL_SIZE);
-                // driver properties, not connectionInitSql: sqlite-jdbc runs only the first statement of that string
-                hikari.setDataSourceProperties(SqliteSettings.properties());
-            }
+            DatabaseSettings settings = DatabaseSettings.from(storage)
+                    .poolName("EconGuard").sqliteFile("econguard.db").mysqlDatabase("econguard")
+                    // an audit row lost to a power cut is worth less than a disk sync per flush
+                    .sqliteSynchronous("NORMAL").build();
+            this.type = settings.isMysql() ? Type.MYSQL : Type.SQLITE;
 
             // only a shared database tells servers apart; SQLite needs no id
             this.serverId = mysql()
-                    ? ServerId.resolve(storage.getString("server-id", ""), plugin.getDataFolder().toPath())
+                    ? ServerId.resolve(storage == null ? "" : storage.getString("server-id", ""), plugin.getDataFolder().toPath())
                     : "local";
             this.pending = new PendingRows(plugin.getDataFolder().toPath());
-            this.dataSource = new HikariDataSource(hikari);
-            this.db = new TxRunner(dataSource);
+            this.database = Database.open(settings, plugin.getDataFolder(), plugin.getLogger());
+            this.dataSource = database.dataSource();
+            this.db = database.tx();
             migrate();
             this.lease = new Lease(db, "econguard", serverId);
             lease.createTable();
             loadFlagCache();
-            plugin.getLogger().info("EconGuard connected to " + type + " storage"
-                    + (mysql() ? " as server " + serverId + "." : "."));
+            if (mysql()) {
+                plugin.getLogger().info("Sharing the ledger as server " + serverId + ".");
+            }
             return true;
         } catch (Exception exception) {
             plugin.getLogger().severe("EconGuard storage init failed: " + exception.getMessage());
-            if (dataSource != null) {
-                dataSource.close();
-                dataSource = null;
-            }
+            closeDatabase();
             return false;
-        }
-    }
-
-    private void loadDriver(String driverClass) {
-        try {
-            Class.forName(driverClass, true, getClass().getClassLoader());
-        } catch (ClassNotFoundException exception) {
-            plugin.getLogger().log(Level.WARNING, "JDBC driver not found on classpath: " + driverClass, exception);
         }
     }
 
@@ -1401,8 +1360,15 @@ public final class Ledger {
             } catch (SQLException ignored) {
             }
         }
-        dataSource.close();
+        closeDatabase();
+    }
+
+    private void closeDatabase() {
         dataSource = null;
+        if (database != null) {
+            database.close();
+            database = null;
+        }
     }
 
     private void spillQueue() {

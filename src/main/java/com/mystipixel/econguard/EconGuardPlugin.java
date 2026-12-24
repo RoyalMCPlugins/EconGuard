@@ -5,14 +5,25 @@ import com.mystipixel.econguard.command.EconGuardCommand;
 import com.mystipixel.econguard.message.MessageManager;
 import com.mystipixel.econguard.service.Alerter;
 import com.mystipixel.econguard.service.AbuseMonitor;
+import com.mystipixel.econguard.service.DiscordWebhook;
 import com.mystipixel.econguard.service.EconGuardService;
 import com.mystipixel.econguard.data.Ledger;
+import com.mystipixel.royalcommon.config.BadYamlException;
+import com.mystipixel.royalcommon.config.ConfigFile;
+import com.mystipixel.royalcommon.config.MissingKeys;
+import com.mystipixel.royalcommon.util.Startup;
+import org.bukkit.command.CommandSender;
 import org.bukkit.command.PluginCommand;
+import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.ServicePriority;
+import java.io.IOException;
 import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
 
 import org.bstats.bukkit.Metrics;
 import org.bstats.charts.SimplePie;
@@ -22,6 +33,10 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
 
     // identifies this plugin's bStats project, not the server, so it isn't configurable
     private static final int BSTATS_PLUGIN_ID = 32736;
+    private ConfigFile config;
+    // the storage section the plugin started with; later edits to it wait for a restart
+    private Map<String, Object> storageAtStart = Map.of();
+    private DiscordWebhook webhook;
     private Ledger ledger;
     private AbuseMonitor monitor;
     private EconGuardService service;
@@ -29,7 +44,16 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
 
     @Override
     public void onEnable() {
-        saveDefaultConfig();
+        this.config = ConfigFile.of(this, "config.yml").build();
+        try {
+            config.load();
+            addNewSettings();
+        } catch (BadYamlException broken) {
+            // on the shipped defaults the ledger could land in the wrong database
+            Startup.fail(this, "Could not start", broken);
+            return;
+        }
+        this.storageAtStart = storage();
         new com.mystipixel.econguard.config.ConfigValidator(this).validate();
         this.messages = new MessageManager(this);
 
@@ -40,7 +64,8 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
             return;
         }
 
-        Alerter alerter = new Alerter(this);
+        this.webhook = new DiscordWebhook(() -> getConfig().getString("discord-webhook", ""), getLogger());
+        Alerter alerter = new Alerter(this, webhook);
         this.monitor = new AbuseMonitor(this, ledger, alerter, messages);
         this.service = new EconGuardService(this, ledger, monitor,
                 new com.mystipixel.econguard.service.ItemPrices(this));
@@ -70,6 +95,60 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
         getLogger().info("EconGuard enabled. Economy audit + anti-abuse core is active.");
     }
 
+    private void addNewSettings() throws BadYamlException {
+        try {
+            MissingKeys.Result added = MissingKeys.in(config).keepAsIs("item-values").apply();
+            if (!added.keys().isEmpty()) {
+                getLogger().info("Added new settings to config.yml: " + String.join(", ", added.keys())
+                        + " (backup: " + added.backup().getName() + ").");
+            }
+        } catch (IOException exception) {
+            getLogger().warning("Could not add new settings to config.yml, so they use their defaults: "
+                    + exception.getMessage());
+        }
+    }
+
+    // Bukkit's own config falls back to the jar's defaults when the file does not parse, so it is never used
+    @Override
+    public FileConfiguration getConfig() {
+        return config.yaml();
+    }
+
+    @Override
+    public void reloadConfig() {
+        config.reload();
+    }
+
+    @Override
+    public void saveConfig() {
+        throw new UnsupportedOperationException("config.yml belongs to the server owner");
+    }
+
+    /** Reloads config.yml and messages.yml, telling the sender about a file that does not parse. */
+    public void reload(CommandSender sender) {
+        boolean ok = ConfigFile.reloadAll(sender, config, messages.file());
+        new com.mystipixel.econguard.config.ConfigValidator(this).validate();
+        if (ok) {
+            messages.send(sender, "reloaded");
+        }
+        if (!storage().equals(storageAtStart)) {
+            messages.send(sender, "reload-storage");
+        }
+    }
+
+    private Map<String, Object> storage() {
+        ConfigurationSection storage = getConfig().getConfigurationSection("storage");
+        Map<String, Object> values = new TreeMap<>();
+        if (storage != null) {
+            storage.getValues(true).forEach((key, value) -> {
+                if (!(value instanceof ConfigurationSection)) {
+                    values.put(key, value);
+                }
+            });
+        }
+        return values;
+    }
+
     @Override
     public void onDisable() {
         if (service != null) {
@@ -78,6 +157,9 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
         if (monitor != null) {
             monitor.savePlaying();
             monitor.close();
+        }
+        if (webhook != null) {
+            webhook.close();
         }
         if (ledger != null) {
             ledger.close();
@@ -141,12 +223,10 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
     }
 
     private void pruneLedger() {
-        int maxPerPlayer = getConfig().getInt("database.max-rows-per-player", 500);
-        if (maxPerPlayer <= 0) {
-            return;
-        }
         // at startup, then daily: the ledger keeps growing between restarts
         getServer().getScheduler().runTaskTimerAsynchronously(this, () -> {
+            // read on each pass, so a reload applies
+            int maxPerPlayer = getConfig().getInt("database.max-rows-per-player", 500);
             int removed = ledger.prune(maxPerPlayer);
             if (removed > 0) {
                 getLogger().info("Pruned " + removed + " old ledger rows (keeping newest " + maxPerPlayer + " per player).");

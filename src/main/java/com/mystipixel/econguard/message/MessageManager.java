@@ -1,15 +1,16 @@
 package com.mystipixel.econguard.message;
 
 import com.mystipixel.econguard.util.Text;
+import com.mystipixel.royalcommon.config.BadYamlException;
+import com.mystipixel.royalcommon.config.ConfigFile;
+import com.mystipixel.royalcommon.config.Yaml;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
 
-import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -20,38 +21,50 @@ import java.util.List;
  */
 public final class MessageManager {
 
-    private final JavaPlugin plugin;
-    private volatile YamlConfiguration messages;
+    private final ConfigFile file;
+    // the jar's texts, while the server's file has not parsed since the start
+    private final YamlConfiguration bundled;
 
     public MessageManager(JavaPlugin plugin) {
-        this.plugin = plugin;
-        reload();
+        this.file = ConfigFile.of(plugin, "messages.yml").build();
+        YamlConfiguration fallback = null;
+        try {
+            file.load();
+        } catch (BadYamlException broken) {
+            // unlike config.yml, no reason to stop: the audit runs on the default texts
+            plugin.getLogger().severe(broken.getMessage() + ". The default texts are used until it is fixed.");
+            fallback = shipped(plugin);
+        }
+        this.bundled = fallback;
     }
 
-    public void reload() {
-        File file = new File(plugin.getDataFolder(), "messages.yml");
-        if (!file.exists()) {
-            plugin.saveResource("messages.yml", false);
-        }
-        YamlConfiguration loaded = YamlConfiguration.loadConfiguration(file);
+    /** The file behind the texts, for the reload command. */
+    public ConfigFile file() {
+        return file;
+    }
+
+    private YamlConfiguration messages() {
+        YamlConfiguration current = file.yaml();
+        return bundled != null && current.getKeys(false).isEmpty() ? bundled : current;
+    }
+
+    private static YamlConfiguration shipped(JavaPlugin plugin) {
         try (InputStream in = plugin.getResource("messages.yml")) {
-            if (in != null) {
-                loaded.setDefaults(YamlConfiguration.loadConfiguration(new InputStreamReader(in, StandardCharsets.UTF_8)));
-            }
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+            return in == null ? new YamlConfiguration()
+                    : Yaml.parse(new InputStreamReader(in, StandardCharsets.UTF_8), "messages.yml (in the jar)");
+        } catch (IOException | BadYamlException exception) {
+            throw new IllegalStateException("messages.yml in the jar cannot be read", exception);
         }
-        this.messages = loaded;
     }
 
     /** One line, with {@code %name%} placeholders given as alternating name/value pairs (names without %). */
     public String get(String key, String... replacements) {
-        return fill(messages.getString(key), replacements);
+        return fill(messages().getString(key), replacements);
     }
 
     public List<String> list(String key, String... replacements) {
         List<String> out = new ArrayList<>();
-        for (String line : messages.getStringList(key)) {
+        for (String line : messages().getStringList(key)) {
             out.add(fill(line, replacements));
         }
         return out;

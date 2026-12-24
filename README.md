@@ -84,7 +84,7 @@ Base command `/econguard`, aliases **`/eg`**, `/econ`.
 | `/eg history <player> [limit]` | That player's unified money history across every source, with the items they traded |
 | `/eg pair <player> <player> [limit]` | What two players sent each other: money totals, then recent payments and item trades |
 | `/eg stats` | Ledger size, flag count, detection status |
-| `/eg reload` | Reload `config.yml` and `messages.yml` |
+| `/eg reload` | Reload `config.yml` and `messages.yml` (changes to `storage` need a restart) |
 
 | Node | Default | |
 |---|---|---|
@@ -101,7 +101,7 @@ notify-staff: true          # ping online econguard.alerts holders
 discord-webhook: ""         # optional; blank = off
 
 storage:
-  type: SQLITE              # or MYSQL (fill in the mysql block in config.yml)
+  type: SQLITE              # or MYSQL / MARIADB (fill in the mysql block in config.yml)
   sqlite-file: "econguard.db"
   refresh-seconds: 5        # MySQL: how often flags from other servers are picked up
   server-id: ""             # MySQL: this server's name; empty generates one
@@ -128,6 +128,10 @@ detection:
 ```
 
 All chat text (command output, staff alerts and the flag reasons shown in alerts) is in `messages.yml`. A key missing from your copy uses the plugin's built-in default.
+
+After an update, settings your `config.yml` lacks are added to it with their comments; your own lines are not
+changed, and the file from before is kept as `config.yml.bak-<date>`. A `config.yml` that isn't valid YAML
+stops the plugin at startup with the line to fix, and on `/eg reload` the values from before stay in use.
 
 ## The detection signals
 
@@ -157,7 +161,7 @@ A large payment between two players is reported from both sides but announced on
 ending in `refund` with no counterparty, such as an outbid auction) is the player's own money and counts
 toward neither velocity nor the young-account checks.
 
-Alerts go to the console, to online `econguard.alerts` holders, and to the Discord webhook. Staff with
+Alerts go to the console, to online `econguard.alerts` holders, and to the Discord webhook (alerts in quick succession share one message). Staff with
 the permission are told the pending flag count when they join.
 
 ## Tuning
@@ -317,7 +321,7 @@ Point every server at the same MySQL/MariaDB database and they share one ledger 
 - **Account age is shared from the first join after the update.** Playing time from before then counts
   from whichever server knows the most of it; new playing time adds up across servers.
 - **Servers that start together take turns migrating the schema** (`econguard_schema_version`), and
-  the ledger is pruned by one server at most every six hours (`econguard_lease`), in small batches so
+  the ledger is pruned once a day by one of them (`econguard_lease`), in small batches so
   other servers' writes don't wait on it.
 - **Upgrade one server first** when an old MySQL ledger is still latin1: its one-time conversion to
   utf8mb4 copies the table, and other servers give up waiting for it after two minutes.
@@ -331,4 +335,4 @@ Point every server at the same MySQL/MariaDB database and they share one ledger 
 mvn -DskipTests package     # -> target/EconGuard.jar
 ```
 
-Java 21, Maven. Versioning is `year.week.revision` (e.g. `2026.28.0`), matching the eco suite.
+Maven and JDK 25 (paper-api needs it to compile). Versioning is `year.week.revision` (e.g. `2026.28.0`), matching the eco suite.

@@ -15,6 +15,7 @@ public final class TestMessages {
     public static MessageManager bundled(File dataFolder) {
         JavaPlugin plugin = mock(JavaPlugin.class);
         when(plugin.getDataFolder()).thenReturn(dataFolder);
+        when(plugin.getLogger()).thenReturn(java.util.logging.Logger.getLogger("test"));
         when(plugin.getResource("messages.yml"))
                 .thenAnswer(i -> TestMessages.class.getResourceAsStream("/messages.yml"));
         return new MessageManager(plugin);

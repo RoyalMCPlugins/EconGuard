@@ -4,6 +4,10 @@
 
 no-permission: "&cYou do not have permission to use EconGuard."
 reloaded: "&aEconGuard config reloaded."
+# Shown with it when the storage section was changed since the server started.
+reload-storage: "&eChanges to storage take effect after a restart."
+# No ledger entries were found and nobody with this name has joined this server.
+unknown-player: "&eNobody called %player% has played here."
 limit-not-number: "&cLimit must be a number."
 limit-out-of-range: "&cLimit must be from 1 to %max%."
 

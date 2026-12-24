@@ -364,6 +364,18 @@ class SharedLedgerTest {
         assertEquals(45.0, a.receivedSince(alt, null, since), 0.001);
     }
 
+    @Test
+    void aMistypedStorageTypeIsAnErrorNotAPrivateSqliteLedger() throws Exception {
+        YamlConfiguration config = new YamlConfiguration();
+        config.set("storage.type", "MYSLQ");
+        JavaPlugin plugin = mock(JavaPlugin.class);
+        when(plugin.getConfig()).thenReturn(config);
+        when(plugin.getDataFolder()).thenReturn(dir.toFile());
+        when(plugin.getLogger()).thenReturn(Logger.getLogger("econguard-test"));
+        assertFalse(new Ledger(plugin).connect());
+        assertFalse(Files.exists(dir.resolve("econguard.db")));
+    }
+
     private Flag flag(String type, String reason) {
         return new Flag(alt, "alt", type, reason, Instant.now().getEpochSecond());
     }
@@ -384,7 +396,7 @@ class SharedLedgerTest {
 
     private Ledger mysql(String serverId, String database) {
         YamlConfiguration config = new YamlConfiguration();
-        config.set("storage.type", "MYSQL");
+        config.set("storage.type", serverId.equals("b") ? "MariaDB" : "MYSQL"); // either name works
         config.set("storage.server-id", serverId);
         config.set("storage.mysql.host", "127.0.0.1");
         config.set("storage.mysql.port", Integer.parseInt(System.getenv("EG_TEST_MYSQL_PORT")));
