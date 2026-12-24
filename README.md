@@ -80,11 +80,16 @@ Base command `/econguard`, aliases **`/eg`**, `/econ`.
 | Command | |
 |---|---|
 | `/eg flags` | List accounts flagged for review |
-| `/eg flags clear [player]` | Clear all flags, or one player's |
-| `/eg history <player> [limit]` | That player's unified money history across every source, with the items they traded |
+| `/eg flags note <player> <text>` | Leave a note on an open flag for the other staff |
+| `/eg flags clear <player> [note]` | Clear a player's flags; who did it, when and the note are kept |
+| `/eg flags clear --all [note]` | Clear everyone's flags |
+| `/eg flags cleared [player] [limit]` | The flags that were cleared, by whom and why |
+| `/eg history <player> [limit] [filters]` | That player's unified money history across every source, with the items they traded. Filters in any order: `page:2 source:bank since:7d min:1000 with:Player` |
 | `/eg pair <player> <player> [limit]` | What two players sent each other: money totals, then recent payments and item trades |
+| `/eg who-paid <player> [days]` | Who paid that player, largest total first (7 days unless you say) |
+| `/eg economy [days]` | What the server paid out and took out, and the net change (7 days unless you say) |
 | `/eg stats` | Ledger size, flag count, detection status |
-| `/eg reload` | Reload `config.yml` and `messages.yml` |
+| `/eg reload` | Reload `config.yml` and `messages.yml` (changes to `storage` need a restart) |
 
 | Node | Default | |
 |---|---|---|
@@ -101,13 +106,19 @@ notify-staff: true          # ping online econguard.alerts holders
 discord-webhook: ""         # optional; blank = off
 
 storage:
-  type: SQLITE              # or MYSQL (fill in the mysql block in config.yml)
+  type: SQLITE              # or MYSQL / MARIADB (fill in the mysql block in config.yml)
   sqlite-file: "econguard.db"
   refresh-seconds: 5        # MySQL: how often flags from other servers are picked up
   server-id: ""             # MySQL: this server's name; empty generates one
 
 database:
   max-rows-per-player: 500  # pruned on startup and daily. 0 = unlimited
+
+  retention-days: 0         # also remove rows older than this; 0 = no age limit
+
+economy:
+  daily-digest: false       # yesterday's economy report to Discord, shortly after midnight
+  digest-webhook: ""        # blank uses discord-webhook
 
 # "Young account" definition — see below. Either condition qualifies.
 young-account:
@@ -116,6 +127,8 @@ young-account:
 
 detection:
   large-transaction: 100000000.0
+  large-transaction-sources: {}            # e.g. bazaar: 500000000.0; 0 = no alert for that source
+  large-transaction-cooldown-seconds: 0    # seconds between two of these alerts about one player
   young-incoming-transfer: 50000000.0
   velocity:
     enabled: true
@@ -129,6 +142,10 @@ detection:
 
 All chat text (command output, staff alerts and the flag reasons shown in alerts) is in `messages.yml`. A key missing from your copy uses the plugin's built-in default.
 
+After an update, settings your `config.yml` lacks are added to it with their comments; your own lines are not
+changed, and the file from before is kept as `config.yml.bak-<date>`. A `config.yml` that isn't valid YAML
+stops the plugin at startup with the line to fix, and on `/eg reload` the values from before stay in use.
+
 ## The detection signals
 
 **The `young-account` gate is the core idea.** Two of the four signals only fire on *young* accounts,
@@ -139,6 +156,8 @@ fake without playing the game.
 
 An account is "young" if it joined within `max-age-days` **or** has under `max-playtime-hours`
 playtime. Either qualifies — an alt farmed to 4 days old but with 20 minutes played is still young.
+Servers sharing a MySQL ledger judge the account together: the earliest first join on any of them, and the
+time played on all of them, so a long-time player's first visit to a second server doesn't make them "new".
 
 | Signal | Fires when | Gate |
 |---|---|---|
@@ -151,8 +170,30 @@ Counterparty correlation deliberately ignores account age: it catches the *ring*
 RMT ring is usually an established account. That's what a per-plugin anti-abuse layer structurally
 cannot see, because the transfers are spread across the bank, the auction house and `/pay`.
 
-Alerts go to the console, to online `econguard.alerts` holders, and to the Discord webhook. Staff with
+A large payment between two players is reported from both sides but announced once. A refund (an action
+ending in `refund` with no counterparty, such as an outbid auction) is the player's own money and counts
+toward neither velocity nor the young-account checks.
+
+Alerts go to the console, to online `econguard.alerts` holders, and to the Discord webhook (alerts in quick succession share one message). Staff with
 the permission are told the pending flag count when they join.
+
+## The economy report
+
+`/eg economy [days]` adds up every money movement that was reported, by day:
+
+- **Paid out by the server** (faucets): money players received from no other player, such as bazaar sales, bank
+  interest and job pay.
+- **Taken out by the server** (sinks): money players paid to no other player, such as bazaar purchases and
+  bank upgrades.
+- **Net change:** the first less the second. Steadily and strongly positive means prices or rewards are inflating
+  the economy.
+- **Paid between players**, and what is **still on its way**: open bids and sales the seller has not collected
+  yet. A tax the selling plugin does not report ends up there too. Neither is part of the net change.
+
+It covers what plugins report to EconGuard, not every coin on the server. Moving your own money into and out of
+the bank is neither; `economy.own-money` lists those actions. The totals are kept apart from the ledger for 400
+days, so pruning does not touch them, and start with the update that added them. With `economy.daily-digest`
+on, yesterday's report goes to Discord once a day, from one server when several share a database.
 
 ## Tuning
 
@@ -220,7 +261,9 @@ RoyalBazaar's current price when the bazaar lists that exact item. Anything else
 enchanted, renamed or damaged gear, filled shulkers and custom items nobody listed are never guessed at. An unpriced item
 adds nothing to the value, a player who paid with unpriced items is not counted as ahead, and a young
 account that is handed several unpriced stacks without giving items back raises an alert for staff
-(with what it paid) rather than a flag.
+(with what it paid) rather than a flag. When a player who gave unpriced items still came out ahead by
+`large-transaction` (or `young-incoming-transfer` for a young account), staff get an alert too, so one
+worthless item handed back can't hide a large transfer.
 Coins are weighed the same way: a player who sells a 1M item for 1M
 gained nothing, while one who sells a 1 coin item for a billion is checked for nearly the whole
 billion. A new account that is paid at least `young-incoming-transfer` in a sale that looks fair still
@@ -253,8 +296,9 @@ public interface EconGuardAPI {
     void record(MoneyEvent event);
     void record(ItemTransfer transfer);
     void record(Trade trade);
-    List<Flag> getFlags();
-    boolean clearFlag(UUID player);
+    List<Flag> getFlags();                       // these four read the database: call them off the main thread,
+    boolean clearFlag(UUID player);              // or use getFlagsAsync, getHistoryAsync and clearFlagAsync
+    boolean clearFlag(UUID player, String clearedBy, String note);
     void clearFlags();
     List<MoneyEvent> getHistory(UUID player, int limit);
 }
@@ -262,7 +306,10 @@ public interface EconGuardAPI {
 public record Flag(UUID player, String playerName, String type, String reason, long timestamp) {}
 ```
 
-**Two things to get right:**
+`EconGuardFlagEvent` is fired on the main thread when a flag is raised or cleared, with the flag and, for a
+clear, the staff member and note. Servers sharing a database each fire it for their own changes only.
+
+**Three things to get right:**
 
 - **`incoming` is from the reporting player's perspective.** A bank *deposit* is money leaving their
   purse → `incoming(false)`. An auction *sale* pays the seller → `incoming(true)` on the seller's
@@ -271,14 +318,26 @@ public record Flag(UUID player, String playerName, String type, String reason, l
   rings, and it's the one that goes quietly dead if the field is left null. A shop purchase has no
   counterparty (the server is); a `/pay` or an auction sale absolutely does.
 
+- **Name the action for what happened.** It is the line staff read in the economy report. When a player only
+  gets their own money back, use the first action's name with `-refund` behind it and no counterparty
+  (`buy` and `buy-refund`). Report a fee or tax as its own outgoing event with no counterparty.
+
 Add it as a `provided` dependency and `softdepend: [EconGuard]` in your `plugin.yml`.
 
 ## Storage
 
-SQLite (`econguard.db`). Two tables: the money ledger and the flag list. Writes are async; the ledger
-is pruned to `max-rows-per-player` on startup and once a day so it can't grow unbounded on a long-lived server.
+SQLite (`econguard.db`). The main tables are the money ledger, the flag list and the history of cleared
+flags (who cleared which flag, and when), with the economy totals per day beside them. Writes are async; the ledger
+is pruned to `max-rows-per-player` (and to `retention-days`, when set) on startup and once a day so it can't grow unbounded on a long-lived server.
 
-MySQL is supported too, for one server or for several.
+MySQL and MariaDB are supported too (`storage.type: MYSQL` or `MARIADB`), for one server or for several. Any other
+type stops the plugin with an error; older versions silently used SQLite for it.
+
+If the database stops answering (a MySQL restart, a network drop, a long lock), no row is lost: rows wait
+in memory, up to 100,000, and past that in `pending-ledger.jsonl` in the plugin folder, and are written
+once the database answers again. Rows still waiting at shutdown go to that file too and are written on
+the next start. Only a row the database itself refuses (a value it will not store) is dropped, after three
+tries, with a warning naming it.
 
 ### Several servers, one ledger
 
@@ -286,19 +345,24 @@ Point every server at the same MySQL/MariaDB database and they share one ledger 
 `/econguard history` shows a player's payments from every server.
 
 - **Upgrade every server together when the ledger format changes.** The version that added item
-  transfers moved the ledger to schema 2. Once one server has started on it, a server still on an
-  older EconGuard refuses to start its storage against that database until it is updated too.
+  transfers moved the ledger to schema 2, the flag history moved it to schema 3, and the shared account ages moved it to schema 4, and flag notes and
+  the economy totals moved it to schema 5. Once one server
+  has started on a new schema, a server still on an older EconGuard refuses to start its storage against that database until it is updated too.
 - **Flags reach every server.** Each server re-reads the flags every `refresh-seconds`, so a player
   flagged on one server is refused on the others (with `block-flagged-trades`) within that time, and
-  clearing a flag clears it everywhere.
+  clearing a flag clears it everywhere. Clearing also starts that player's velocity and collusion
+  totals over on every server, so the money staff already looked at does not raise the flag again.
+  A server still on an older EconGuard keeps no record of its clears, so clear flags on an updated one.
 - **A flag is announced once**, in chat and on Discord, by the server that raised it first. Staff on
   the other servers see it in `/econguard flags` and in the count shown when they join.
 - **Detection counts payments from every server.** The velocity and collusion totals read the shared
   ledger, so money split across servers adds up. Each server writes its payments to the database
   about once a second, so two payments on two servers within a second of each other are counted
   together at the next payment, not at once.
+- **Account age is shared from the first join after the update.** Playing time from before then counts
+  from whichever server knows the most of it; new playing time adds up across servers.
 - **Servers that start together take turns migrating the schema** (`econguard_schema_version`), and
-  the ledger is pruned by one server at most every six hours (`econguard_lease`), in small batches so
+  the ledger is pruned once a day by one of them (`econguard_lease`), in small batches so
   other servers' writes don't wait on it.
 - **Upgrade one server first** when an old MySQL ledger is still latin1: its one-time conversion to
   utf8mb4 copies the table, and other servers give up waiting for it after two minutes.
@@ -312,4 +376,4 @@ Point every server at the same MySQL/MariaDB database and they share one ledger 
 mvn -DskipTests package     # -> target/EconGuard.jar
 ```
 
-Java 21, Maven. Versioning is `year.week.revision` (e.g. `2026.28.0`), matching the eco suite.
+Maven and JDK 25 (paper-api needs it to compile). Versioning is `year.week.revision` (e.g. `2026.28.0`), matching the eco suite.

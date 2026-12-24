@@ -2,11 +2,16 @@ package com.mystipixel.econguard.api;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Public service other plugins use to report money movements and review anti-abuse flags.
  *
- * Obtain it via {@link EconGuard#get()}. All methods are safe to call from the main server thread.
+ * Obtain it via {@link EconGuard#get()}. The {@code record} methods, {@link #isFlagged}, {@link #isYoung} and
+ * {@link #allowTrade} never block and may be called from the main thread. {@link #getFlags},
+ * {@link #clearFlag}, {@link #clearFlags} and {@link #getHistory} query the database on the calling thread:
+ * call those from an async task, or use the {@code Async} variants. {@link EconGuardFlagEvent} tells when a
+ * flag is raised or cleared.
  */
 public interface EconGuardAPI {
     /** Record a money movement: persists it to the unified ledger and runs anti-abuse analysis. */
@@ -14,8 +19,9 @@ public interface EconGuardAPI {
 
     /**
      * Record items changing hands between two players. Kept in the ledger beside money rows and shown in
-     * {@code /econguard history} and {@code /econguard pair}; it is shown with its estimated
-     * value but, being one direction only, is never counted by the checks: report a {@link Trade} for that. Does nothing when the transfer is not {@link ItemTransfer#valid() valid}.
+     * {@code /econguard history} and {@code /econguard pair} with its estimated value. Being one direction
+     * only, it is never counted by the checks: report a {@link Trade} for that. Does nothing when the
+     * transfer is not {@link ItemTransfer#valid() valid}.
      */
     default void record(ItemTransfer transfer) {
     }
@@ -52,16 +58,41 @@ public interface EconGuardAPI {
         record(income);
     }
 
-    /** Current anti-abuse flags awaiting review. */
+    /** Current anti-abuse flags awaiting review. Blocks on the database. */
     List<Flag> getFlags();
 
-    /** Remove the flag(s) for a player. Returns true if anything was cleared. */
+    /** Remove the flag(s) for a player. Returns true if anything was cleared. Blocks on the database. */
     boolean clearFlag(UUID player);
 
-    /** Clear all flags. */
+    /**
+     * {@link #clearFlag(UUID)} that keeps who cleared it and why in the flag history. Blocks on the database.
+     *
+     * @param clearedBy a staff name, or null
+     * @param note      or null
+     */
+    default boolean clearFlag(UUID player, String clearedBy, String note) {
+        return clearFlag(player);
+    }
+
+    /** {@link #getFlags} off the calling thread. Completes on a background thread. */
+    default CompletableFuture<List<Flag>> getFlagsAsync() {
+        return CompletableFuture.supplyAsync(this::getFlags);
+    }
+
+    /** {@link #getHistory} off the calling thread. Completes on a background thread. */
+    default CompletableFuture<List<MoneyEvent>> getHistoryAsync(UUID player, int limit) {
+        return CompletableFuture.supplyAsync(() -> getHistory(player, limit));
+    }
+
+    /** {@link #clearFlag(UUID, String, String)} off the calling thread. Completes on a background thread. */
+    default CompletableFuture<Boolean> clearFlagAsync(UUID player, String clearedBy, String note) {
+        return CompletableFuture.supplyAsync(() -> clearFlag(player, clearedBy, note));
+    }
+
+    /** Clear all flags. Blocks on the database. */
     void clearFlags();
 
-    /** Recent money movements for a player, newest first. Item transfers are not included. */
+    /** Recent money movements for a player, newest first. Item transfers are not included. Blocks on the database. */
     List<MoneyEvent> getHistory(UUID player, int limit);
 
     /** Whether this player currently carries an anti-abuse flag. O(1); safe on the main thread. */

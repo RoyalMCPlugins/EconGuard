@@ -36,6 +36,19 @@ public final class ConfigValidator {
             warn("database.max-rows-per-player is negative; pruning is effectively disabled.");
         }
 
+        org.bukkit.configuration.ConfigurationSection sources =
+                config.getConfigurationSection("detection.large-transaction-sources");
+        if (sources != null) {
+            for (String key : sources.getKeys(false)) {
+                if (!(sources.get(key) instanceof Number)) {
+                    warn("detection.large-transaction-sources." + key + " is not a number; large transactions from it"
+                            + " are not announced.");
+                }
+            }
+        }
+        if (config.getInt("database.retention-days", 0) < 0) {
+            warn("database.retention-days is negative; no row is removed for its age.");
+        }
         warnIfNegative("detection.item-transfers.alert-value", config.getDouble("detection.item-transfers.alert-value", 0.0));
         double gap = config.getDouble("detection.item-transfers.sale-gap", 0.5);
         if (!(gap > 0 && gap <= 1)) {

@@ -1,10 +1,12 @@
 package com.mystipixel.econguard.command;
 
+import com.mystipixel.econguard.EconGuardPlugin;
 import com.mystipixel.econguard.api.Flag;
 import com.mystipixel.econguard.api.MoneyEvent;
 import com.mystipixel.econguard.data.Ledger;
 import com.mystipixel.econguard.message.MessageManager;
 import com.mystipixel.econguard.service.EconGuardService;
+import com.mystipixel.econguard.service.EconomyDigest;
 import com.mystipixel.econguard.util.Text;
 import org.bukkit.Bukkit;
 import org.bukkit.OfflinePlayer;
@@ -13,7 +15,7 @@ import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.RemoteConsoleCommandSender;
 import org.bukkit.command.TabCompleter;
-import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.entity.Player;
 
 import java.time.Instant;
 import java.time.ZoneId;
@@ -22,22 +24,29 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
 
 public final class EconGuardCommand implements CommandExecutor, TabCompleter {
     private static final int MAX_LIMIT = 50;
+    private static final int MAX_DAYS = 365;
+    // no player can be called this, unlike "all"
+    private static final String EVERYONE = "--all";
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("MM/dd HH:mm").withZone(ZoneId.systemDefault());
 
-    private final JavaPlugin plugin;
+    private final EconGuardPlugin plugin;
     private final EconGuardService service;
     private final MessageManager messages;
+    private final EconomyDigest digest;
 
-    public EconGuardCommand(JavaPlugin plugin, EconGuardService service, MessageManager messages) {
+    public EconGuardCommand(EconGuardPlugin plugin, EconGuardService service, MessageManager messages,
+                            EconomyDigest digest) {
         this.plugin = plugin;
         this.service = service;
         this.messages = messages;
+        this.digest = digest;
     }
 
     @Override
@@ -54,13 +63,10 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
             case "flags" -> query(sender, () -> flags(sender, args));
             case "history" -> query(sender, () -> history(sender, args));
             case "pair" -> query(sender, () -> pair(sender, args));
+            case "who-paid" -> query(sender, () -> whoPaid(sender, args));
+            case "economy" -> query(sender, () -> economy(sender, args));
             case "stats" -> query(sender, () -> stats(sender));
-            case "reload" -> {
-                plugin.reloadConfig();
-                new com.mystipixel.econguard.config.ConfigValidator(plugin).validate();
-                messages.reload();
-                messages.send(sender, "reloaded");
-            }
+            case "reload" -> plugin.reload(sender);
             default -> usage(sender);
         }
         return true;
@@ -75,6 +81,37 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
         } else {
             Bukkit.getScheduler().runTaskAsynchronously(plugin, task);
         }
+    }
+
+    // unknown: this server has never seen the account, so an empty answer is most likely a mistyped name
+    private record Target(UUID uuid, boolean unknown) {
+    }
+
+    // Local answers first. Only a name nobody here has used goes to getOfflinePlayer, which may ask Mojang.
+    private Target target(String name) {
+        Player online = Bukkit.getPlayerExact(name);
+        if (online != null) {
+            return new Target(online.getUniqueId(), false);
+        }
+        if (name.length() == 36) {
+            try {
+                return new Target(UUID.fromString(name), false);
+            } catch (IllegalArgumentException notAnId) {
+                // a name after all
+            }
+        }
+        OfflinePlayer cached = Bukkit.getOfflinePlayerIfCached(name);
+        if (cached != null) {
+            return new Target(cached.getUniqueId(), false);
+        }
+        // a player from another server sharing the ledger
+        for (Flag flag : service.getFlags()) {
+            if (name.equalsIgnoreCase(flag.playerName())) {
+                return new Target(flag.player(), false);
+            }
+        }
+        OfflinePlayer looked = Bukkit.getOfflinePlayer(name);
+        return new Target(looked.getUniqueId(), !looked.hasPlayedBefore());
     }
 
     // null after telling the sender: the limit is not a whole number from 1 to MAX_LIMIT
@@ -97,70 +134,228 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
     }
 
     private void flags(CommandSender sender, String[] args) {
-        if (args.length >= 2 && args[1].equalsIgnoreCase("clear")) {
-            if (args.length >= 3) {
-                OfflinePlayer target = Bukkit.getOfflinePlayer(args[2]);
-                boolean cleared = service.clearFlag(target.getUniqueId());
-                if (cleared) {
-                    messages.send(sender, "flags.cleared-one", "player", args[2]);
-                } else {
-                    messages.send(sender, "flags.not-found", "player", args[2]);
-                }
-            } else {
-                service.clearFlags();
-                messages.send(sender, "flags.cleared-all");
-            }
-            return;
+        String action = args.length < 2 ? "" : args[1].toLowerCase(Locale.ROOT);
+        switch (action) {
+            case "clear" -> clear(sender, args);
+            case "note" -> note(sender, args);
+            case "cleared" -> cleared(sender, args);
+            default -> openFlags(sender);
         }
-        List<Flag> flags = service.getFlags();
+    }
+
+    private void openFlags(CommandSender sender) {
+        List<Ledger.NotedFlag> flags = service.ledger().notedFlags();
         if (flags.isEmpty()) {
             messages.send(sender, "flags.empty");
             return;
         }
         messages.send(sender, "flags.header", "count", String.valueOf(flags.size()));
         long now = Instant.now().getEpochSecond();
-        for (Flag flag : flags) {
+        for (Ledger.NotedFlag noted : flags) {
+            Flag flag = noted.flag();
             long minutesAgo = Math.max(0L, (now - flag.timestamp()) / 60L);
-            messages.send(sender, "flags.line", "player", flag.playerName(), "type", flag.type(),
-                    "reason", flag.reason(), "minutes", String.valueOf(minutesAgo));
+            messages.send(sender, "flags.line", "player", Text.literal(flag.playerName()), "type", Text.literal(flag.type()),
+                    "reason", Text.literal(flag.reason()), "minutes", String.valueOf(minutesAgo));
+            if (noted.note() != null && !noted.note().isBlank()) {
+                messages.send(sender, "flags.note-line", "staff", Text.literal(noted.notedBy()),
+                        "note", Text.literal(noted.note()));
+            }
         }
     }
 
+    // /econguard flags clear <player> [note] | clear --all [note]
+    private void clear(CommandSender sender, String[] args) {
+        if (args.length < 3) {
+            messages.send(sender, "flags.clear-usage");
+            return;
+        }
+        String note = rest(args, 3);
+        if (args[2].equalsIgnoreCase(EVERYONE)) {
+            int cleared = service.clearFlags(sender.getName(), note);
+            if (cleared < 0) {
+                messages.send(sender, "flags.clear-failed");
+            } else {
+                messages.send(sender, "flags.cleared-all");
+            }
+            return;
+        }
+        Target target = target(args[2]);
+        if (service.clearFlag(target.uuid(), sender.getName(), note)) {
+            messages.send(sender, "flags.cleared-one", "player", Text.literal(args[2]));
+        } else if (target.unknown()) {
+            messages.send(sender, "unknown-player", "player", Text.literal(args[2]));
+        } else {
+            messages.send(sender, "flags.not-found", "player", Text.literal(args[2]));
+        }
+    }
+
+    private void note(CommandSender sender, String[] args) {
+        String note = rest(args, 3);
+        if (note == null) {
+            messages.send(sender, "flags.note-usage");
+            return;
+        }
+        if (service.ledger().noteFlag(target(args[2]).uuid(), sender.getName(), note)) {
+            messages.send(sender, "flags.noted", "player", Text.literal(args[2]));
+        } else {
+            messages.send(sender, "flags.not-found", "player", Text.literal(args[2]));
+        }
+    }
+
+    // /econguard flags cleared [player] [limit]
+    private void cleared(CommandSender sender, String[] args) {
+        boolean everyone = args.length < 3 || isNumber(args[2]) && args.length == 3;
+        Integer limit = limit(sender, args, everyone ? 2 : 3);
+        if (limit == null) {
+            return;
+        }
+        List<Ledger.ClearedFlag> cleared =
+                service.ledger().clearedFlags(everyone ? null : target(args[2]).uuid(), limit);
+        if (cleared.isEmpty()) {
+            messages.send(sender, "flags.none-cleared");
+            return;
+        }
+        messages.send(sender, "flags.cleared-header", "count", String.valueOf(cleared.size()));
+        for (Ledger.ClearedFlag entry : cleared) {
+            Flag flag = entry.flag();
+            messages.send(sender, "flags.cleared-line",
+                    "time", TIME.format(Instant.ofEpochSecond(entry.clearedAt())),
+                    "staff", entry.clearedBy() == null ? "?" : Text.literal(entry.clearedBy()),
+                    "player", Text.literal(flag.playerName()), "type", Text.literal(flag.type()),
+                    "reason", Text.literal(flag.reason()),
+                    "raised", TIME.format(Instant.ofEpochSecond(flag.timestamp())),
+                    "note", entry.note() == null ? "" : messages.get("flags.cleared-note", "note", Text.literal(entry.note())));
+        }
+    }
+
+    // null when there is no text
+    private static String rest(String[] args, int from) {
+        String text = args.length <= from ? "" : String.join(" ", Arrays.copyOfRange(args, from, args.length)).strip();
+        return text.isEmpty() ? null : text;
+    }
+
+    private static boolean isNumber(String text) {
+        return !text.isEmpty() && text.length() < 3 && text.chars().allMatch(Character::isDigit);
+    }
+
+    // /econguard who-paid <player> [days]
+    private void whoPaid(CommandSender sender, String[] args) {
+        if (args.length < 2) {
+            messages.send(sender, "who-paid.usage");
+            return;
+        }
+        Integer days = days(sender, args, 2);
+        if (days == null) {
+            return;
+        }
+        Target target = target(args[1]);
+        List<Ledger.Payer> payers = service.ledger().payers(target.uuid(),
+                Instant.now().getEpochSecond() - days * 86_400L, 15);
+        if (payers.isEmpty()) {
+            if (target.unknown()) {
+                messages.send(sender, "unknown-player", "player", Text.literal(args[1]));
+            } else {
+                messages.send(sender, "who-paid.empty", "player", Text.literal(args[1]), "days", String.valueOf(days));
+            }
+            return;
+        }
+        String symbol = plugin.getConfig().getString("currency-symbol", "$");
+        messages.send(sender, "who-paid.header", "player", Text.literal(args[1]), "days", String.valueOf(days));
+        for (Ledger.Payer payer : payers) {
+            messages.send(sender, "who-paid.line",
+                    "payer", Text.literal(payer.name() == null ? payer.uuid().toString() : payer.name()),
+                    "amount", Text.money(payer.amount(), symbol), "count", String.valueOf(payer.count()));
+        }
+    }
+
+    private void economy(CommandSender sender, String[] args) {
+        Integer days = days(sender, args, 1);
+        if (days == null) {
+            return;
+        }
+        for (String line : digest.report(days)) {
+            if (!line.isBlank()) {
+                sender.sendMessage(Text.color(line));
+            }
+        }
+    }
+
+    // null after telling the sender: not a whole number from 1 to MAX_DAYS
+    private Integer days(CommandSender sender, String[] args, int index) {
+        if (args.length <= index) {
+            return 7;
+        }
+        try {
+            int days = Integer.parseInt(args[index]);
+            if (days >= 1 && days <= MAX_DAYS) {
+                return days;
+            }
+        } catch (NumberFormatException notANumber) {
+            // told below
+        }
+        messages.send(sender, "days-out-of-range", "max", String.valueOf(MAX_DAYS));
+        return null;
+    }
+
+    // /econguard history <player> [limit] [page:] [source:] [since:] [min:] [with:], filters in any order
     private void history(CommandSender sender, String[] args) {
         if (args.length < 2) {
             messages.send(sender, "history.usage");
             return;
         }
-        Integer limit = limit(sender, args, 2);
+        int next = 2;
+        Integer limit = 10;
+        if (args.length > 2 && args[2].indexOf(':') < 0) {
+            limit = limit(sender, args, 2);
+            next = 3;
+        }
         if (limit == null) {
             return;
         }
-        OfflinePlayer target = Bukkit.getOfflinePlayer(args[1]);
-        List<Ledger.Row> history = service.historyRows(target.getUniqueId(), limit);
-        if (history.isEmpty()) {
-            messages.send(sender, "history.empty", "player", args[1]);
+        HistoryQuery query = HistoryQuery.parse(args, next, Instant.now().getEpochSecond());
+        if (query == null) {
+            messages.send(sender, "history.usage");
             return;
         }
+        Target target = target(args[1]);
+        UUID with = query.with() == null ? null : target(query.with()).uuid();
+        // one more than shown, to know whether there is another page
+        List<Ledger.Row> found = service.ledger().recentRows(target.uuid(), limit + 1,
+                query.filter(with, limit));
+        if (found.isEmpty()) {
+            if (target.unknown()) {
+                messages.send(sender, "unknown-player", "player", Text.literal(args[1]));
+                return;
+            }
+            messages.send(sender, "history.empty", "player", Text.literal(args[1]));
+            return;
+        }
+        boolean more = found.size() > limit;
+        List<Ledger.Row> history = more ? found.subList(0, limit) : found;
         String symbol = plugin.getConfig().getString("currency-symbol", "$");
-        messages.send(sender, "history.header", "player", args[1], "count", String.valueOf(history.size()));
+        messages.send(sender, "history.header", "player", Text.literal(args[1]), "count", String.valueOf(history.size()));
         for (Ledger.Row row : history) {
             MoneyEvent event = row.event();
             String direction = event.incoming() ? messages.get("history.incoming") : messages.get("history.outgoing");
             String party = event.hasCounterparty()
-                    ? messages.get("history.counterparty", "name", event.counterpartyName()) : "";
-            String item = event.item() == null ? "" : messages.get("history.item", "item", event.item());
+                    ? messages.get("history.counterparty", "name", Text.literal(event.counterpartyName())) : "";
+            String item = event.item() == null ? "" : messages.get("history.item", "item", Text.literal(event.item()));
             if (row.items()) {
                 // items changed hands: there is no money amount to show
                 messages.sendPrefixed(sender, messages.get("history.time", "time", TIME.format(Instant.ofEpochSecond(row.time()))),
                         "history.items-line",
-                        "direction", direction, "value", worth(row, symbol), "source", event.source(),
+                        "direction", direction, "value", worth(row, symbol), "source", Text.literal(event.source()),
                         "counterparty", party, "item", item);
                 continue;
             }
             messages.sendPrefixed(sender, messages.get("history.time", "time", TIME.format(Instant.ofEpochSecond(row.time()))),
                     "history.line",
                     "direction", direction, "amount", Text.money(event.amount(), symbol),
-                    "source", event.source(), "action", event.action(), "counterparty", party, "item", item);
+                    "source", Text.literal(event.source()), "action", Text.literal(event.action()), "counterparty", party, "item", item);
+        }
+        if (more) {
+            messages.send(sender, "history.more", "player", Text.literal(args[1]), "limit", String.valueOf(limit),
+                    "page", String.valueOf(query.page() + 1), "filters", Text.literal(query.text()));
         }
     }
 
@@ -170,38 +365,42 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
             messages.send(sender, "pair.usage");
             return;
         }
-        OfflinePlayer a = Bukkit.getOfflinePlayer(args[1]);
-        OfflinePlayer b = Bukkit.getOfflinePlayer(args[2]);
+        Target a = target(args[1]);
+        Target b = target(args[2]);
         Integer limit = limit(sender, args, 3);
         if (limit == null) {
             return;
         }
-        Map<UUID, double[]> totals = service.pairTotals(a.getUniqueId(), b.getUniqueId());
-        List<Ledger.Row> rows = service.pairRecentRows(a.getUniqueId(), b.getUniqueId(), limit);
+        Map<UUID, double[]> totals = service.pairTotals(a.uuid(), b.uuid());
+        List<Ledger.Row> rows = service.pairRecentRows(a.uuid(), b.uuid(), limit);
         if (totals.isEmpty() && rows.isEmpty()) {
-            messages.send(sender, "pair.empty", "first", args[1], "second", args[2]);
+            if (a.unknown() || b.unknown()) {
+                messages.send(sender, "unknown-player", "player", Text.literal(a.unknown() ? args[1] : args[2]));
+                return;
+            }
+            messages.send(sender, "pair.empty", "first", Text.literal(args[1]), "second", Text.literal(args[2]));
             return;
         }
         String symbol = plugin.getConfig().getString("currency-symbol", "$");
-        messages.send(sender, "pair.header", "first", args[1], "second", args[2]);
-        sendTotal(sender, args[1], totals.get(a.getUniqueId()), symbol);
-        sendTotal(sender, args[2], totals.get(b.getUniqueId()), symbol);
+        messages.send(sender, "pair.header", "first", Text.literal(args[1]), "second", Text.literal(args[2]));
+        sendTotal(sender, args[1], totals.get(a.uuid()), symbol);
+        sendTotal(sender, args[2], totals.get(b.uuid()), symbol);
         for (Ledger.Row row : rows) {
             MoneyEvent event = row.event();
             String direction = event.incoming() ? messages.get("pair.incoming") : messages.get("pair.outgoing");
-            String item = event.item() == null ? "" : messages.get("pair.item", "item", event.item());
+            String item = event.item() == null ? "" : messages.get("pair.item", "item", Text.literal(event.item()));
             if (row.items()) {
                 messages.sendPrefixed(sender, messages.get("pair.time", "time", TIME.format(Instant.ofEpochSecond(row.time()))),
                         "pair.items-line",
-                        "direction", direction, "player", event.playerName(), "value", worth(row, symbol),
-                        "source", event.source(), "item", item);
+                        "direction", direction, "player", Text.literal(event.playerName()), "value", worth(row, symbol),
+                        "source", Text.literal(event.source()), "item", item);
                 continue;
             }
             messages.sendPrefixed(sender, messages.get("pair.time", "time", TIME.format(Instant.ofEpochSecond(row.time()))),
                     "pair.line",
-                    "direction", direction, "player", event.playerName(),
-                    "action", event.action(), "amount", Text.money(event.amount(), symbol),
-                    "source", event.source(), "item", item);
+                    "direction", direction, "player", Text.literal(event.playerName()),
+                    "action", Text.literal(event.action()), "amount", Text.money(event.amount(), symbol),
+                    "source", Text.literal(event.source()), "item", item);
         }
     }
 
@@ -220,10 +419,10 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
 
     private void sendTotal(CommandSender sender, String name, double[] total, String symbol) {
         if (total == null) {
-            messages.send(sender, "pair.received-nothing", "player", name);
+            messages.send(sender, "pair.received-nothing", "player", Text.literal(name));
             return;
         }
-        messages.send(sender, "pair.received", "player", name, "amount", Text.money(total[1], symbol),
+        messages.send(sender, "pair.received", "player", Text.literal(name), "amount", Text.money(total[1], symbol),
                 "count", String.valueOf((long) total[0]));
     }
 
@@ -240,7 +439,7 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
                 byType.merge(flag.type(), 1, Integer::sum);
             }
             for (Map.Entry<String, Integer> entry : byType.entrySet()) {
-                messages.send(sender, "stats.type-line", "type", entry.getKey(), "count", String.valueOf(entry.getValue()));
+                messages.send(sender, "stats.type-line", "type", Text.literal(entry.getKey()), "count", String.valueOf(entry.getValue()));
             }
         }
     }
@@ -255,12 +454,16 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
             return Collections.emptyList();
         }
         if (args.length == 1) {
-            return filter(Arrays.asList("flags", "history", "pair", "stats", "reload"), args[0]);
+            return filter(Arrays.asList("flags", "history", "pair", "who-paid", "economy", "stats", "reload"), args[0]);
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("flags")) {
-            return filter(Collections.singletonList("clear"), args[1]);
+            return filter(Arrays.asList("clear", "note", "cleared"), args[1]);
         }
-        boolean nameSlot = (args.length == 2 && args[0].equalsIgnoreCase("history"))
+        if (args.length > 2 && args[0].equalsIgnoreCase("history")) {
+            return filter(HistoryQuery.KEYS, args[args.length - 1]);
+        }
+        boolean nameSlot = (args.length == 2 && (args[0].equalsIgnoreCase("history") || args[0].equalsIgnoreCase("who-paid")))
+                || (args.length == 3 && args[0].equalsIgnoreCase("flags"))
                 || ((args.length == 2 || args.length == 3) && args[0].equalsIgnoreCase("pair"));
         if (nameSlot) {
             List<String> names = new ArrayList<>();

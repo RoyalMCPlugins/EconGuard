@@ -1,5 +1,6 @@
 package com.mystipixel.econguard.service;
 
+import com.mystipixel.royalcommon.hooks.RoyalItemsCheck;
 import org.bukkit.Bukkit;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.inventory.ItemStack;
@@ -21,10 +22,7 @@ public final class ItemPrices implements ItemValuer {
     private Method ecoCustomItem;
     private Method ecoKey;
     private boolean ecoLooked;
-    // RoyalItems' dressing of a plain item (name and lore), which leaves it the vanilla item
-    private Object royalItems;
-    private Method dress;
-    private boolean royalItemsFailed;
+    private final RoyalItemsCheck royalItems = new RoyalItemsCheck();
     private boolean bazaarWarned;
 
     public ItemPrices(JavaPlugin plugin) {
@@ -43,7 +41,9 @@ public final class ItemPrices implements ItemValuer {
             double listed = listed(table, custom);
             return Double.isFinite(listed) ? listed : bazaar(stack);
         }
-        if (!plain(stack)) {
+        // exactly the plain item, or RoyalItems' dressing of it; anything renamed, enchanted, damaged, trimmed,
+        // filled or tagged by another plugin is a different thing
+        if (!royalItems.isPlain(stack)) {
             return bazaar(stack);
         }
         double listed = listed(table, stack.getType().name());
@@ -73,10 +73,14 @@ public final class ItemPrices implements ItemValuer {
         if (!ecoLooked && Bukkit.getPluginManager().isPluginEnabled("eco")) {
             ecoLooked = true;
             try {
-                Method lookup = Class.forName("com.willfp.eco.core.items.Items").getMethod("getCustomItem", ItemStack.class);
-                ecoKey = Class.forName("com.willfp.eco.core.items.CustomItem").getMethod("getKey");
+                // through eco's own class loader: Paper warns about a class taken from a plugin not declared
+                // as a dependency
+                ClassLoader eco = Bukkit.getPluginManager().getPlugin("eco").getClass().getClassLoader();
+                Method lookup = Class.forName("com.willfp.eco.core.items.Items", true, eco)
+                        .getMethod("getCustomItem", ItemStack.class);
+                ecoKey = Class.forName("com.willfp.eco.core.items.CustomItem", true, eco).getMethod("getKey");
                 ecoCustomItem = lookup;
-            } catch (ReflectiveOperationException | LinkageError noEco) {
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError noEco) {
                 ecoCustomItem = null;
             }
         }
@@ -87,38 +91,6 @@ public final class ItemPrices implements ItemValuer {
             Object item = ecoCustomItem.invoke(null, stack);
             return item == null ? null : String.valueOf(ecoKey.invoke(item));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError failed) {
-            return null;
-        }
-    }
-
-    // A stack a material price fits: exactly the plain item, or exactly RoyalItems' dressing of it. Anything
-    // renamed, enchanted, damaged, trimmed, filled or tagged by another plugin is a different thing.
-    private boolean plain(ItemStack stack) {
-        ItemStack bare = new ItemStack(stack.getType());
-        if (stack.isSimilar(bare)) {
-            return true;
-        }
-        ItemStack dressed = dressed(bare);
-        return dressed != null && stack.isSimilar(dressed);
-    }
-
-    private ItemStack dressed(ItemStack bare) {
-        if (royalItemsFailed || !Bukkit.getPluginManager().isPluginEnabled("RoyalItems")) {
-            return null;
-        }
-        try {
-            if (royalItems == null) {
-                Class<?> type = Class.forName("com.mystipixel.royalitems.FormattedItemService");
-                RegisteredServiceProvider<?> provider = Bukkit.getServicesManager().getRegistration(type);
-                if (provider == null || provider.getProvider() == null) {
-                    return null; // not registered yet
-                }
-                dress = type.getMethod("formatIfSupported", ItemStack.class);
-                royalItems = provider.getProvider();
-            }
-            return dress.invoke(royalItems, bare) instanceof ItemStack out && out.hasItemMeta() ? out : null;
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError failed) {
-            royalItemsFailed = true;
             return null;
         }
     }

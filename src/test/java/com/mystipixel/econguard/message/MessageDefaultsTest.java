@@ -93,7 +93,7 @@ class MessageDefaultsTest {
     @Test
     void bundledDefaultsRenderTheTextTheCommandSentBefore() {
         MessageManager messages = TestMessages.bundled(folder.toFile());
-        assertEquals("&eEconGuard flags (2): &7/econguard flags clear [player]",
+        assertEquals("&eEconGuard flags (2): &7/econguard flags clear <player> [note]",
                 messages.get("flags.header", "count", "2"));
         assertEquals("&c• &eSteve &8[velocity] &7New account gained $5.00 within 30m &8(4m ago)",
                 messages.get("flags.line", "player", "Steve", "type", "velocity",
@@ -116,8 +116,11 @@ class MessageDefaultsTest {
                 messages.get("alerts.large-transaction", "player", "Steve", "action", "sell", "amount", "$5.00",
                         "source", "auction",
                         "party", messages.get("alerts.large-transaction-party", "counterparty", "Alex")));
-        assertEquals(List.of("&eEconGuard commands:", "&7/econguard flags [clear [player]]",
-                "&7/econguard history <player> [limit]", "&7/econguard pair <player> <player> [limit]",
+        assertEquals(List.of("&eEconGuard commands:", "&7/econguard flags",
+                "&7/econguard flags note <player> <text>", "&7/econguard flags clear <player> [note]",
+                "&7/econguard flags cleared [player] [limit]", "&7/econguard history <player> [limit] [filters]",
+                "&7/econguard pair <player> <player> [limit]", "&7/econguard who-paid <player> [days]",
+                "&7/econguard economy [days]",
                 "&7/econguard stats", "&7/econguard reload"), messages.list("help"));
     }
 
@@ -125,6 +128,23 @@ class MessageDefaultsTest {
     void aPlaceholderValueIsNotExpandedAgain() {
         assertEquals("a %b% c", MessageManager.fill("a %x% c", "x", "%b%", "b", "no"));
         assertEquals("100% done", MessageManager.fill("100% done", "x", "y"));
+    }
+
+    @Test
+    void aBrokenFileFallsBackToTheDefaultTextsUntilItIsFixed() throws IOException {
+        Path file = folder.resolve("messages.yml");
+        Files.writeString(file, "reloaded: \"unclosed\nx: [");
+        MessageManager messages = TestMessages.bundled(folder.toFile());
+        assertEquals("&aEconGuard config reloaded.", messages.get("reloaded"));
+
+        Files.writeString(file, "reloaded: mine");
+        assertTrue(messages.file().reload().ok());
+        assertEquals("mine", messages.get("reloaded"));
+        assertEquals("&cLimit must be a number.", messages.get("limit-not-number"));
+
+        Files.writeString(file, "reloaded: [");
+        assertTrue(!messages.file().reload().ok());
+        assertEquals("mine", messages.get("reloaded"), "the last good texts stay");
     }
 
     private static List<Path> sources() throws IOException {

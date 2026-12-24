@@ -67,9 +67,49 @@ class SharedLedgerTest {
         assertTrue(b.isFlaggedFast(alt, "collusion"));
 
         assertTrue(a.clearFlag(alt));
+        assertEquals(0, b.clearedAt(alt));
         b.refreshFlags();
         assertFalse(b.isFlaggedFast(alt));
         assertEquals(0, b.flaggedCount());
+        assertTrue(b.clearedAt(alt) > 0, "the other server's detection windows start over too");
+    }
+
+    @Test
+    void aFlagAnotherServerJustClearedStartsTheWindowsOverHereToo() {
+        Ledger a = sqlite("a");
+        Ledger b = sqlite("b");
+        a.saveFlag(flag("velocity", "x"));
+        b.refreshFlags();
+        assertTrue(a.clearFlag(alt));
+        assertFalse(b.clearFlag(alt));
+        assertTrue(b.clearedAt(alt) > 0);
+
+        Ledger c = sqlite("c");
+        a.saveFlag(flag("velocity", "x"));
+        a.clearFlags();
+        c.clearFlags();
+        assertTrue(c.clearedAt(alt) > 0);
+    }
+
+    @Test
+    void aFlagRaisedBeforeAClearIsNotSavedAfterIt() {
+        Ledger a = sqlite("a");
+        Flag late = flag("collusion", "raised before the clear");
+        long clearedBefore = a.clearedAt(alt);
+        a.saveFlag(flag("velocity", "x"));
+        a.clearFlag(alt);
+        assertEquals(Ledger.FlagSave.CLEARED, a.saveFlag(late, clearedBefore));
+        assertFalse(a.isFlaggedFast(alt));
+        assertEquals(Ledger.FlagSave.CREATED, a.saveFlag(flag("collusion", "new money"), a.clearedAt(alt)));
+    }
+
+    @Test
+    void readingAClosedLedgerAnswersEmpty() {
+        Ledger a = sqlite("a");
+        a.close();
+        assertTrue(a.getFlags().isEmpty());
+        assertTrue(a.recent(alt, 5).isEmpty());
+        assertEquals(-1, a.countLedger());
     }
 
     @Test
@@ -330,6 +370,223 @@ class SharedLedgerTest {
         assertEquals(4500, b.countLedger());
     }
 
+    @Test
+    void anAccountsAgeIsKeptAcrossServers() {
+        accountAge(sqlite("a"), sqlite("b"));
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "EG_TEST_MYSQL_PORT", matches = "[0-9]+")
+    void onMySqlAnAccountsAgeIsKeptAcrossServers() throws Exception {
+        String database = freshDatabase();
+        accountAge(mysql("a", database), mysql("b", database));
+    }
+
+    private void accountAge(Ledger a, Ledger b) {
+        assertEquals(new Ledger.Account(0, 0), a.account(alt));
+        assertEquals(new Ledger.Account(1_000, 7_200), a.saveAccount(alt, 1_000, 7_200, 0));
+        // new on b, which knows a later first join and no playing time
+        assertEquals(new Ledger.Account(1_000, 7_200), b.saveAccount(alt, 5_000, 0, 0));
+        assertEquals(new Ledger.Account(1_000, 7_800), b.saveAccount(alt, 5_000, 600, 600));
+        assertEquals(new Ledger.Account(1_000, 7_800), a.account(alt));
+        assertEquals(new Ledger.Account(1_000, 9_000), a.saveAccount(alt, 0, 9_000, 60));
+    }
+
+    @Test
+    void aBidRefundIsLeftOutOfWhatAPlayerReceived() {
+        Ledger a = sqlite("a");
+        long since = Instant.now().getEpochSecond() - 60;
+        a.record(payment(40, payer));
+        a.record(MoneyEvent.builder(alt, "alt").source("auction").action("bid-refund").amount(900).incoming(true).build());
+        a.record(MoneyEvent.builder(alt, "alt").source("shop").action("sell").amount(5).incoming(true).build());
+        assertEquals(45.0, a.receivedSince(alt, null, since), 0.001);
+    }
+
+    @Test
+    void aMistypedStorageTypeIsAnErrorNotAPrivateSqliteLedger() throws Exception {
+        YamlConfiguration config = new YamlConfiguration();
+        config.set("storage.type", "MYSLQ");
+        JavaPlugin plugin = mock(JavaPlugin.class);
+        when(plugin.getConfig()).thenReturn(config);
+        when(plugin.getDataFolder()).thenReturn(dir.toFile());
+        when(plugin.getLogger()).thenReturn(Logger.getLogger("econguard-test"));
+        assertFalse(new Ledger(plugin).connect());
+        assertFalse(Files.exists(dir.resolve("econguard.db")));
+    }
+
+    @Test
+    void notesStayWithTheFlagAndItsHistory() {
+        notes(sqlite("a"));
+    }
+
+    private void notes(Ledger a) {
+        assertFalse(a.noteFlag(alt, "Mod", "nobody flagged"));
+        a.saveFlag(flag("velocity", "first"));
+        assertTrue(a.noteFlag(alt, "Mod", "asked them"));
+        a.saveFlag(flag("velocity", "again"));
+        assertEquals("asked them", a.notedFlags().get(0).note());
+        assertEquals("Mod", a.notedFlags().get(0).notedBy());
+        assertEquals(1, a.clear(alt, "Admin", "sold a drop").size());
+        a.saveFlag(new Flag(payer, "payer", "collusion", "x", 5));
+        assertEquals(1, a.clearAll("Admin", null).size());
+
+        assertEquals(2, a.clearedFlags(null, 10).size());
+        Ledger.ClearedFlag cleared = a.clearedFlags(alt, 10).get(0);
+        assertEquals("asked them; sold a drop", cleared.note());
+        assertEquals("Admin", cleared.clearedBy());
+        assertEquals("again", cleared.flag().reason());
+    }
+
+    @Test
+    void theEconomyAddsUpEveryServersMoneyAndNoItems() {
+        economy(sqlite("a"), sqlite("b"));
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "EG_TEST_MYSQL_PORT", matches = "[0-9]+")
+    void onMySqlTheEconomyNotesAndDigestWorkToo() throws Exception {
+        String database = freshDatabase();
+        Ledger a = mysql("a", database);
+        economy(a, mysql("b", database));
+        notes(a);
+    }
+
+    private void economy(Ledger a, Ledger b) {
+        java.time.LocalDate today = java.time.LocalDate.now();
+        for (Ledger server : List.of(a, b)) {
+            server.record(MoneyEvent.builder(alt, "alt").source("Bazaar").action("sell").amount(100).incoming(true).build());
+            server.record(MoneyEvent.builder(alt, "alt").source("bazaar").action("buy").amount(30).incoming(false).build());
+            server.record(payment(7, payer));
+            server.record(payment(1000, payer), Ledger.ITEMS);
+            server.flush();
+            server.record(MoneyEvent.builder(alt, "alt").source("bazaar").action("sell").amount(50).incoming(true).build());
+            server.flush();
+        }
+        List<EconomyTotals.Day> rows = a.economy(today.minusDays(1), today);
+        assertEquals(3, rows.size());
+        EconomyTotals.Day sell = rows.stream().filter(r -> r.action().equals("sell")).findFirst().orElseThrow();
+        assertEquals(300.0, sell.in(), 0.001);
+        assertEquals(4, sell.inCount());
+        assertFalse(sell.transfer());
+        EconomyTotals.Day paid = rows.stream().filter(EconomyTotals.Day::transfer).findFirst().orElseThrow();
+        assertEquals(14.0, paid.in(), 0.001);
+        assertTrue(a.economy(today.minusDays(9), today.minusDays(2)).isEmpty());
+
+        assertFalse(b.digestSent(today));
+        assertTrue(a.claimDigest(today));
+        assertFalse(b.claimDigest(today));
+        assertTrue(b.digestSent(today));
+    }
+
+    // the save waits on the row a clear on another server is deleting, then must notice that clear
+    @Test
+    @EnabledIfEnvironmentVariable(named = "EG_TEST_MYSQL_PORT", matches = "[0-9]+")
+    void onMySqlASaveWaitingForAClearIsDropped() throws Exception {
+        String database = freshDatabase();
+        Ledger a = mysql("a", database);
+        a.saveFlag(flag("velocity", "x"));
+        Flag again = flag("velocity", "from the same money");
+        var result = new java.util.concurrent.atomic.AtomicReference<Ledger.FlagSave>();
+        Thread save = new Thread(() -> result.set(a.saveFlag(again, 0)));
+        try (Connection c = DriverManager.getConnection(mysqlUrl(database), user(), password());
+             Statement st = c.createStatement()) {
+            c.setAutoCommit(false);
+            st.executeUpdate("DELETE FROM flags");
+            st.executeUpdate("INSERT INTO flag_history (uuid, type, cleared_at) VALUES ('" + alt + "', 'velocity', "
+                    + again.timestamp() + ")");
+            save.start();
+            Thread.sleep(500);
+            c.commit();
+        }
+        save.join(10_000);
+        assertEquals(Ledger.FlagSave.CLEARED, result.get());
+        assertTrue(a.getFlags().isEmpty());
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "EG_TEST_MYSQL_PORT", matches = "[0-9]+")
+    void onMySqlServersWritingAtOnceLoseNothing() throws Exception {
+        String database = freshDatabase();
+        List<Ledger> servers = List.of(mysql("a", database), mysql("b", database), mysql("c", database));
+        List<Thread> threads = new ArrayList<>();
+        for (Ledger server : servers) {
+            threads.add(new Thread(() -> {
+                for (int i = 0; i < 40; i++) {
+                    server.record(MoneyEvent.builder(alt, "alt").source("s" + i).action("sell").amount(2).incoming(true).build());
+                    server.flush();
+                }
+            }));
+        }
+        threads.forEach(Thread::start);
+        for (Thread thread : threads) {
+            thread.join();
+        }
+        java.time.LocalDate today = java.time.LocalDate.now();
+        assertEquals(240.0, servers.get(0).economy(today.minusDays(1), today).stream()
+                .mapToDouble(EconomyTotals.Day::in).sum(), 0.001);
+        assertEquals(120, servers.get(0).countLedger());
+    }
+
+    @Test
+    void aRowTheDatabaseRefusesIsNotInTheTotals() throws Exception {
+        Ledger a = sqlite("a");
+        try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("econguard.db"));
+             Statement st = c.createStatement()) {
+            st.execute("CREATE TRIGGER reject_bad BEFORE INSERT ON ledger WHEN NEW.note = 'bad'"
+                    + " BEGIN SELECT RAISE(ABORT, 'bad row'); END");
+        }
+        a.record(payment(1, payer));
+        a.record(MoneyEvent.builder(alt, "alt").source("bank").action("transfer-received").amount(2).incoming(true)
+                .counterparty(payer, "payer").note("bad").build());
+        a.record(payment(4, payer));
+        a.flush();
+        java.time.LocalDate today = java.time.LocalDate.now();
+        assertEquals(5.0, a.economy(today.minusDays(1), today).get(0).in(), 0.001);
+    }
+
+    @Test
+    void historyCanBeFilteredAndPaged() {
+        Ledger a = sqlite("a");
+        UUID other = UUID.randomUUID();
+        for (int i = 1; i <= 5; i++) {
+            a.record(payment(i * 10, i % 2 == 0 ? other : payer));
+        }
+        a.record(MoneyEvent.builder(alt, "alt").source("shop").action("sell").amount(99).incoming(true).build());
+        assertEquals(List.of(50.0, 40.0), amounts(a, new HistoryFilter("BANK", 0, 0, null, 0), 2));
+        assertEquals(List.of(30.0, 20.0), amounts(a, new HistoryFilter("bank", 0, 0, null, 2), 2));
+        assertEquals(List.of(40.0, 20.0), amounts(a, new HistoryFilter(null, 0, 0, other, 0), 10));
+        assertEquals(List.of(99.0, 50.0), amounts(a, new HistoryFilter(null, 0, 45, null, 0), 10));
+        assertTrue(amounts(a, new HistoryFilter(null, Instant.now().getEpochSecond() + 60, 0, null, 0), 10).isEmpty());
+
+        List<Ledger.Payer> payers = a.payers(alt, 0, 10);
+        assertEquals(List.of(90.0, 60.0), payers.stream().map(Ledger.Payer::amount).toList());
+        assertEquals(payer, payers.get(0).uuid());
+        assertEquals(3, payers.get(0).count());
+    }
+
+    private List<Double> amounts(Ledger ledger, HistoryFilter filter, int limit) {
+        return ledger.recentRows(alt, limit, filter).stream().map(row -> row.event().amount()).toList();
+    }
+
+    @Test
+    void rowsPastTheirAgeAreRemovedExceptAFlaggedPlayers() throws Exception {
+        Ledger a = sqlite("a");
+        a.record(payment(1, payer));
+        a.record(MoneyEvent.builder(payer, "payer").source("bank").action("x").amount(2).build());
+        a.flush();
+        try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("econguard.db"));
+             Statement st = c.createStatement()) {
+            st.executeUpdate("UPDATE ledger SET created_at = created_at - 864000");
+        }
+        a.record(payment(3, payer));
+        a.saveFlag(new Flag(payer, "payer", "collusion", "x", 5));
+        assertEquals(0, a.prune(0, 0));
+        assertEquals(0, a.prune(0, 11));
+        assertEquals(1, a.prune(0, 9));
+        assertEquals(List.of(3.0), a.recent(alt, 10).stream().map(MoneyEvent::amount).toList());
+        assertEquals(1, a.recent(payer, 10).size());
+    }
+
     private Flag flag(String type, String reason) {
         return new Flag(alt, "alt", type, reason, Instant.now().getEpochSecond());
     }
@@ -350,7 +607,7 @@ class SharedLedgerTest {
 
     private Ledger mysql(String serverId, String database) {
         YamlConfiguration config = new YamlConfiguration();
-        config.set("storage.type", "MYSQL");
+        config.set("storage.type", serverId.equals("b") ? "MariaDB" : "MYSQL"); // either name works
         config.set("storage.server-id", serverId);
         config.set("storage.mysql.host", "127.0.0.1");
         config.set("storage.mysql.port", Integer.parseInt(System.getenv("EG_TEST_MYSQL_PORT")));

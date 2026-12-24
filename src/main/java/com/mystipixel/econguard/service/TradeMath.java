@@ -73,6 +73,18 @@ final class TradeMath {
         if (gave.unvalued() > 0) {
             return 0;
         }
+        return pricedGain(paid, received, gave, got);
+    }
+
+    /**
+     * The gain {@link #itemGain} leaves out because the player gave something nobody can price: how far
+     * ahead they came out if that was worth nothing. 0 when everything they gave has a price.
+     */
+    static double uncountedGain(double paid, double received, ItemWorth gave, ItemWorth got) {
+        return gave.unvalued() > 0 ? pricedGain(paid, received, gave, got) : 0;
+    }
+
+    private static double pricedGain(double paid, double received, ItemWorth gave, ItemWorth got) {
         double items = got.value() - gave.value();
         double overall = (received + got.value()) - (paid + gave.value());
         double gain = Math.min(items, overall);

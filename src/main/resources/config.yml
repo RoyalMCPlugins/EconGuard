@@ -18,7 +18,7 @@ integrations:
   # Ignored without EcoBits.
   ecobits-pay: true
 
-# Storage backend: SQLITE (default) or MYSQL. Several servers may share one MySQL database: they then share
+# Storage backend: SQLITE (default), MYSQL or MARIADB. Changes here need a restart, not just a reload. Several servers may share one MySQL database: they then share
 # one ledger and one set of flags (see "Several servers, one ledger" in the README).
 storage:
   type: SQLITE
@@ -39,6 +39,25 @@ storage:
 database:
   # Keep at most this many ledger rows per player (pruned on startup and daily). 0 = unlimited.
   max-rows-per-player: 500
+  # Also remove rows older than this many days. Flagged players' rows are kept. 0 = no age limit.
+  retention-days: 0
+
+# /econguard economy: what the server paid out and took out per day, against what players paid each other.
+economy:
+  # Send yesterday's report to Discord shortly after midnight (server time).
+  daily-digest: false
+  # Webhook for the report. Blank uses discord-webhook above.
+  digest-webhook: ""
+  # source/action pairs that only move a player's own money (into and out of the bank), so they are neither
+  # income nor spending. * at the end matches anything.
+  own-money:
+    - "bank/deposited"
+    - "bank/withdrew"
+    - "bank/coop-deposited"
+    - "bank/coop-withdrew"
+    - "bank/coop-received"
+    - "bank/payout"
+    - "bank/admin-*"
 
 # The velocity and young-incoming signals only flag young accounts, so veterans selling a lucky drop aren't flagged.
 young-account:
@@ -55,6 +74,11 @@ enforcement:
 detection:
   # A single transaction at/above this magnitude is logged as a large-transaction alert.
   large-transaction: 100000000.0
+  # A different amount for some sources, as shown in /econguard history. 0 = no alert for that source.
+  large-transaction-sources: {}
+  #  bazaar: 500000000.0
+  # After a large-transaction alert, no other for the same player for this many seconds. 0 = every one.
+  large-transaction-cooldown-seconds: 0
 
   # A young account receiving a single incoming transfer (pay / auction sale) at/above this is flagged.
   young-incoming-transfer: 50000000.0
