@@ -67,9 +67,11 @@ class SharedLedgerTest {
         assertTrue(b.isFlaggedFast(alt, "collusion"));
 
         assertTrue(a.clearFlag(alt));
+        assertEquals(0, b.clearedAt(alt));
         b.refreshFlags();
         assertFalse(b.isFlaggedFast(alt));
         assertEquals(0, b.flaggedCount());
+        assertTrue(b.clearedAt(alt) > 0, "the other server's detection windows start over too");
     }
 
     @Test
