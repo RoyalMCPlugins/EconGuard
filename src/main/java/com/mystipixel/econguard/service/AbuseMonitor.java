@@ -269,7 +269,12 @@ public final class AbuseMonitor {
                 try {
                     double total = ledger.receivedSince(receiver, payer, since);
                     if (total >= threshold && plugin.isEnabled()) {
-                        plugin.getServer().getScheduler().runTask(plugin, () -> over.accept(total));
+                        plugin.getServer().getScheduler().runTask(plugin, () -> {
+                            // staff cleared one side while the total was read: that money was reviewed
+                            if (Math.max(ledger.clearedAt(receiver), ledger.clearedAt(payer)) < since) {
+                                over.accept(total);
+                            }
+                        });
                     }
                 } finally {
                     checking.remove(key);
@@ -386,8 +391,13 @@ public final class AbuseMonitor {
         }
         String safeName = safe(name);
         long now = clock.instant().getEpochSecond();
+        long clearedBefore = ledger.clearedAt(uuid);
         plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
             try {
+                // cleared while this save waited: the flag was raised from money staff have now reviewed
+                if (ledger.clearedAt(uuid) != clearedBefore) {
+                    return;
+                }
                 // a flag another server sharing the database already raised was announced there
                 if (ledger.saveFlag(new Flag(uuid, safeName, type, storedReason, now)) == Ledger.FlagSave.CREATED) {
                     plugin.getServer().getScheduler().runTask(plugin, () -> alerter.alert(

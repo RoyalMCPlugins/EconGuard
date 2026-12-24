@@ -293,6 +293,7 @@ Point every server at the same MySQL/MariaDB database and they share one ledger 
   flagged on one server is refused on the others (with `block-flagged-trades`) within that time, and
   clearing a flag clears it everywhere. Clearing also starts that player's velocity and collusion
   totals over on every server, so the money staff already looked at does not raise the flag again.
+  A server still on an older EconGuard keeps no record of its clears, so clear flags on an updated one.
 - **A flag is announced once**, in chat and on Discord, by the server that raised it first. Staff on
   the other servers see it in `/econguard flags` and in the count shown when they join.
 - **Detection counts payments from every server.** The velocity and collusion totals read the shared
