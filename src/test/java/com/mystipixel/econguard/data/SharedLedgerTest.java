@@ -75,6 +75,44 @@ class SharedLedgerTest {
     }
 
     @Test
+    void aFlagAnotherServerJustClearedStartsTheWindowsOverHereToo() {
+        Ledger a = sqlite("a");
+        Ledger b = sqlite("b");
+        a.saveFlag(flag("velocity", "x"));
+        b.refreshFlags();
+        assertTrue(a.clearFlag(alt));
+        assertFalse(b.clearFlag(alt));
+        assertTrue(b.clearedAt(alt) > 0);
+
+        Ledger c = sqlite("c");
+        a.saveFlag(flag("velocity", "x"));
+        a.clearFlags();
+        c.clearFlags();
+        assertTrue(c.clearedAt(alt) > 0);
+    }
+
+    @Test
+    void aFlagRaisedBeforeAClearIsNotSavedAfterIt() {
+        Ledger a = sqlite("a");
+        Flag late = flag("collusion", "raised before the clear");
+        long clearedBefore = a.clearedAt(alt);
+        a.saveFlag(flag("velocity", "x"));
+        a.clearFlag(alt);
+        assertEquals(Ledger.FlagSave.CLEARED, a.saveFlag(late, clearedBefore));
+        assertFalse(a.isFlaggedFast(alt));
+        assertEquals(Ledger.FlagSave.CREATED, a.saveFlag(flag("collusion", "new money"), a.clearedAt(alt)));
+    }
+
+    @Test
+    void readingAClosedLedgerAnswersEmpty() {
+        Ledger a = sqlite("a");
+        a.close();
+        assertTrue(a.getFlags().isEmpty());
+        assertTrue(a.recent(alt, 5).isEmpty());
+        assertEquals(-1, a.countLedger());
+    }
+
+    @Test
     void paymentsRecordedOnEveryServerAddUp() {
         Ledger a = sqlite("a");
         Ledger b = sqlite("b");

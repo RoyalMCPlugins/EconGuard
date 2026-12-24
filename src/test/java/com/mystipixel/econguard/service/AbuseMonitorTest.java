@@ -36,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
@@ -270,24 +271,24 @@ class AbuseMonitorTest {
     @Test
     void aFailedSaveIsRetriedOnTheNextEvent() {
         Ledger failing = mock(Ledger.class);
-        when(failing.saveFlag(any())).thenReturn(Ledger.FlagSave.FAILED, Ledger.FlagSave.CREATED);
+        when(failing.saveFlag(any(), anyLong())).thenReturn(Ledger.FlagSave.FAILED, Ledger.FlagSave.CREATED);
         AbuseMonitor flaky = new AbuseMonitor(plugin, failing, alerter, messages);
 
         flaky.analyze(transfer(500));
         verify(alerter, never()).alert(anyString());
         flaky.analyze(transfer(500));
 
-        verify(failing, times(2)).saveFlag(any());
+        verify(failing, times(2)).saveFlag(any(), anyLong());
         verify(alerter, times(1)).alert(contains("FLAGGED"));
     }
 
     @Test
     void aFlagAnotherServerAlreadySavedIsNotAnnouncedAgain() {
         Ledger shared = mock(Ledger.class);
-        when(shared.saveFlag(any())).thenReturn(Ledger.FlagSave.EXISTING);
+        when(shared.saveFlag(any(), anyLong())).thenReturn(Ledger.FlagSave.EXISTING);
         new AbuseMonitor(plugin, shared, alerter, messages).analyze(transfer(500));
 
-        verify(shared).saveFlag(any());
+        verify(shared).saveFlag(any(), anyLong());
         verify(alerter, never()).alert(contains("FLAGGED"));
     }
 
@@ -297,13 +298,13 @@ class AbuseMonitorTest {
         config.set("detection.velocity.threshold", 1000.0);
         Ledger shared = mock(Ledger.class);
         when(shared.shared()).thenReturn(true);
-        when(shared.saveFlag(any())).thenReturn(Ledger.FlagSave.CREATED);
+        when(shared.saveFlag(any(), anyLong())).thenReturn(Ledger.FlagSave.CREATED);
         // 500 here, 700 recorded on another server
         when(shared.receivedSince(eq(alt), eq(null), org.mockito.ArgumentMatchers.anyLong())).thenReturn(1200.0);
         new AbuseMonitor(plugin, shared, alerter, messages, clock).analyze(transfer(500));
 
         verify(shared).saveFlag(org.mockito.ArgumentMatchers.argThat(f -> f.type().equals("velocity")
-                && f.reason().startsWith("New account gained $1") && f.reason().endsWith("200.00 within 30m")));
+                && f.reason().startsWith("New account gained $1") && f.reason().endsWith("200.00 within 30m")), anyLong());
     }
 
     @Test
@@ -314,7 +315,7 @@ class AbuseMonitorTest {
         new AbuseMonitor(plugin, single, alerter, messages, clock).analyze(transfer(500));
 
         verify(single, never()).receivedSince(any(), any(), org.mockito.ArgumentMatchers.anyLong());
-        verify(single, never()).saveFlag(any());
+        verify(single, never()).saveFlag(any(), anyLong());
     }
 
     @Test
@@ -577,7 +578,7 @@ class AbuseMonitorTest {
     private Ledger sharedLedger() {
         Ledger shared = mock(Ledger.class);
         when(shared.shared()).thenReturn(true);
-        when(shared.saveFlag(any())).thenReturn(Ledger.FlagSave.CREATED);
+        when(shared.saveFlag(any(), anyLong())).thenReturn(Ledger.FlagSave.CREATED);
         return shared;
     }
 
@@ -591,7 +592,7 @@ class AbuseMonitorTest {
 
         here.analyze(transfer(500));
 
-        verify(shared, never()).saveFlag(any());
+        verify(shared, never()).saveFlag(any(), anyLong());
         assertFalse(here.isYoung(alt));
         here.analyze(transfer(500));
         verify(shared, times(1)).account(alt);
@@ -606,7 +607,7 @@ class AbuseMonitorTest {
         AbuseMonitor here = new AbuseMonitor(plugin, shared, alerter, messages, clock);
 
         here.analyze(transfer(500));
-        verify(shared).saveFlag(any());
+        verify(shared).saveFlag(any(), anyLong());
         here.analyze(transfer(500));
         verify(shared, times(1)).account(alt);
         clock.advanceSeconds(601);
@@ -621,10 +622,24 @@ class AbuseMonitorTest {
         bukkit.when(() -> Bukkit.getPlayer(alt)).thenReturn(newHere);
         AbuseMonitor here = new AbuseMonitor(plugin, shared, alerter, messages, clock);
         here.analyze(transfer(500));
-        verify(shared).saveFlag(any());
+        verify(shared).saveFlag(any(), anyLong());
         clock.advanceSeconds(61);
         here.analyze(transfer(500));
         verify(shared, times(2)).account(alt);
+    }
+
+    @Test
+    void aFailedSaveKeepsWhatWasKnownOfAVeteran() {
+        Ledger shared = sharedLedger();
+        when(shared.saveAccount(any(), anyLong(), anyLong(), anyLong()))
+                .thenReturn(new Ledger.Account(clock.millis() - 90 * 86_400_000L, 200 * 3600L), (Ledger.Account) null);
+        Player newHere = account(Player.class, 0, 0);
+        bukkit.when(() -> Bukkit.getPlayer(alt)).thenReturn(newHere);
+        AbuseMonitor here = new AbuseMonitor(plugin, shared, alerter, messages, clock);
+        here.joined(newHere);
+        here.left(newHere);
+        here.analyze(transfer(500));
+        verify(shared, never()).saveFlag(any(), anyLong());
     }
 
     @Test

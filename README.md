@@ -291,7 +291,8 @@ SQLite (`econguard.db`). The main tables are the money ledger, the flag list and
 flags (who cleared which flag, and when). Writes are async; the ledger
 is pruned to `max-rows-per-player` on startup and once a day so it can't grow unbounded on a long-lived server.
 
-MySQL is supported too, for one server or for several.
+MySQL and MariaDB are supported too (`storage.type: MYSQL` or `MARIADB`), for one server or for several. Any other
+type stops the plugin with an error; older versions silently used SQLite for it.
 
 If the database stops answering (a MySQL restart, a network drop, a long lock), no row is lost: rows wait
 in memory, up to 100,000, and past that in `pending-ledger.jsonl` in the plugin folder, and are written
