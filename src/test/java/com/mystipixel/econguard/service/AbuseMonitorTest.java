@@ -125,6 +125,102 @@ class AbuseMonitorTest {
     }
 
     @Test
+    void clearingAVelocityFlagStartsTheWindowOver() {
+        clock.set(Instant.now());
+        config.set("detection.young-incoming-transfer", 0);
+        config.set("detection.velocity.threshold", 250.0);
+        monitor.analyze(transfer(300));
+        assertTrue(ledger.isFlaggedFast(alt, "velocity"));
+        assertTrue(ledger.clearFlag(alt, "staff"));
+
+        clock.advanceSeconds(60);
+        monitor.analyze(transfer(1));
+        assertFalse(ledger.isFlaggedFast(alt), "the reviewed 300 no longer counts");
+
+        clock.advanceSeconds(60);
+        monitor.analyze(transfer(260));
+        assertTrue(ledger.isFlaggedFast(alt, "velocity"), "new money past the threshold flags again");
+    }
+
+    @Test
+    void clearingEitherSideOfACollusionFlagStartsThePairOver() {
+        clock.set(Instant.now());
+        config.set("detection.young-incoming-transfer", 0);
+        config.set("detection.counterparty.threshold", 450.0);
+        monitor.analyze(transfer(500));
+        assertTrue(ledger.isFlaggedFast(payer, "collusion"));
+        assertTrue(ledger.clearFlag(payer, "staff"));
+
+        clock.advanceSeconds(1);
+        monitor.analyze(transfer(10));
+        assertFalse(ledger.isFlaggedFast(payer), "the payer is not flagged again by the old 500");
+    }
+
+    @Test
+    void clearingTheReceiverOfACollusionFlagStartsThePairOver() {
+        clock.set(Instant.now());
+        config.set("detection.young-incoming-transfer", 0);
+        config.set("detection.counterparty.threshold", 450.0);
+        monitor.analyze(transfer(500));
+        assertTrue(ledger.clearFlag(alt, "staff"));
+        assertTrue(ledger.clearFlag(payer, "staff"));
+
+        clock.advanceSeconds(1);
+        monitor.analyze(transfer(10));
+        assertFalse(ledger.isFlaggedFast(alt));
+        assertFalse(ledger.isFlaggedFast(payer));
+    }
+
+    @Test
+    void clearingEveryFlagStartsEveryWindowOver() {
+        clock.set(Instant.now());
+        config.set("detection.young-incoming-transfer", 0);
+        config.set("detection.velocity.threshold", 250.0);
+        monitor.analyze(transfer(300));
+        ledger.clearFlags("staff");
+        assertTrue(ledger.clearedAt(alt) > 0);
+
+        clock.advanceSeconds(1);
+        monitor.analyze(transfer(1));
+        assertFalse(ledger.isFlaggedFast(alt));
+    }
+
+    @Test
+    void aFlagSaveThatLandsAfterAClearIsDropped() {
+        clock.set(Instant.now());
+        config.set("detection.young-incoming-transfer", 0);
+        config.set("detection.velocity.threshold", 250.0);
+        monitor.analyze(transfer(100));
+        ledger.saveFlag(new Flag(alt, "alt", "manual", "seed", 1));
+        List<Runnable> saves = new java.util.ArrayList<>();
+        when(scheduler.runTaskAsynchronously(eq(plugin), any(Runnable.class))).thenAnswer(invocation -> {
+            saves.add(invocation.getArgument(1));
+            return mock(BukkitTask.class);
+        });
+        monitor.analyze(transfer(200));
+        assertEquals(1, saves.size(), "the velocity save is in flight");
+        assertTrue(ledger.clearFlag(alt, "staff"));
+        saves.forEach(Runnable::run);
+        assertFalse(ledger.isFlaggedFast(alt), "the in-flight save does not put the flag back");
+    }
+
+    @Test
+    void aClearIsKeptWithWhoClearedIt() throws Exception {
+        monitor.analyze(transfer(500));
+        assertTrue(ledger.clearFlag(alt, "Moderator"));
+        assertTrue(ledger.clearedAt(alt) > 0);
+        try (var c = java.sql.DriverManager.getConnection("jdbc:sqlite:" + folder.resolve("econguard.db"));
+             var st = c.prepareStatement("SELECT type, cleared_by, raised_at FROM flag_history WHERE uuid = ?")) {
+            st.setString(1, alt.toString());
+            var rs = st.executeQuery();
+            assertTrue(rs.next());
+            assertEquals("young-incoming", rs.getString(1));
+            assertEquals("Moderator", rs.getString(2));
+            assertTrue(rs.getLong(3) > 0);
+        }
+    }
+
+    @Test
     void flagAlertsShowTheSavedReasonInTheWordingUsedBefore() {
         config.set("detection.velocity.threshold", 400.0);
         config.set("detection.counterparty.threshold", 450.0);
@@ -420,6 +516,10 @@ class AbuseMonitorTest {
 
     private static final class MutableClock extends Clock {
         private Instant now = Instant.parse("2026-10-10T12:00:00Z");
+
+        void set(Instant instant) {
+            now = instant;
+        }
 
         void advanceSeconds(long seconds) {
             now = now.plusSeconds(seconds);

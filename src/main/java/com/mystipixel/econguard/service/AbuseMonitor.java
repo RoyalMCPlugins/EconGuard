@@ -199,12 +199,14 @@ public final class AbuseMonitor {
             long windowMinutes = Math.max(1L, plugin.getConfig().getLong("detection.velocity.window-minutes", 30L));
             double threshold = plugin.getConfig().getDouble("detection.velocity.threshold", 250_000_000.0);
             Deque<Sample> window = velocityWindows.computeIfAbsent(event.player(), k -> new ArrayDeque<>());
-            double total = windowSum(window, now, windowMinutes * 60L, event.amount());
+            // money that arrived before staff last cleared the player has been looked at
+            long cleared = ledger.clearedAt(event.player());
+            double total = windowSum(window, now, windowMinutes * 60L, event.amount(), cleared);
             if (threshold > 0 && total >= threshold) {
                 raiseVelocity(event, total, windowMinutes, symbol);
             } else if (threshold > 0) {
-                acrossServers(event.player(), null, "velocity", now - windowMinutes * 60L, threshold,
-                        sum -> raiseVelocity(event, sum, windowMinutes, symbol));
+                acrossServers(event.player(), null, "velocity", Math.max(now - windowMinutes * 60L, cleared + 1),
+                        threshold, sum -> raiseVelocity(event, sum, windowMinutes, symbol));
             }
         }
 
@@ -213,11 +215,14 @@ public final class AbuseMonitor {
             double threshold = plugin.getConfig().getDouble("detection.counterparty.threshold", 500_000_000.0);
             String key = event.counterparty() + ">" + event.player();
             Deque<Sample> window = pairWindows.computeIfAbsent(key, k -> new ArrayDeque<>());
-            double total = windowSum(window, now, windowMinutes * 60L, event.amount());
+            // a collusion flag names both players, so clearing either one starts the pair over
+            long cleared = Math.max(ledger.clearedAt(event.player()), ledger.clearedAt(event.counterparty()));
+            double total = windowSum(window, now, windowMinutes * 60L, event.amount(), cleared);
             if (threshold > 0 && total >= threshold) {
                 raiseCollusion(event, total, windowMinutes, symbol);
             } else if (threshold > 0) {
-                acrossServers(event.player(), event.counterparty(), "collusion", now - windowMinutes * 60L, threshold,
+                acrossServers(event.player(), event.counterparty(), "collusion",
+                        Math.max(now - windowMinutes * 60L, cleared + 1), threshold,
                         sum -> raiseCollusion(event, sum, windowMinutes, symbol));
             }
         }
@@ -264,7 +269,12 @@ public final class AbuseMonitor {
                 try {
                     double total = ledger.receivedSince(receiver, payer, since);
                     if (total >= threshold && plugin.isEnabled()) {
-                        plugin.getServer().getScheduler().runTask(plugin, () -> over.accept(total));
+                        plugin.getServer().getScheduler().runTask(plugin, () -> {
+                            // staff cleared one side while the total was read: that money was reviewed
+                            if (Math.max(ledger.clearedAt(receiver), ledger.clearedAt(payer)) < since) {
+                                over.accept(total);
+                            }
+                        });
                     }
                 } finally {
                     checking.remove(key);
@@ -381,8 +391,13 @@ public final class AbuseMonitor {
         }
         String safeName = safe(name);
         long now = clock.instant().getEpochSecond();
+        long clearedBefore = ledger.clearedAt(uuid);
         plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
             try {
+                // cleared while this save waited: the flag was raised from money staff have now reviewed
+                if (ledger.clearedAt(uuid) != clearedBefore) {
+                    return;
+                }
                 // a flag another server sharing the database already raised was announced there
                 if (ledger.saveFlag(new Flag(uuid, safeName, type, storedReason, now)) == Ledger.FlagSave.CREATED) {
                     plugin.getServer().getScheduler().runTask(plugin, () -> alerter.alert(
@@ -411,12 +426,14 @@ public final class AbuseMonitor {
         return age.playtimeTicks() / 20L / 3600L < maxPlaytimeHours;
     }
 
-    private static double windowSum(Deque<Sample> window, long now, long windowSeconds, double newAmount) {
-        window.addLast(new Sample(now, newAmount));
-        long cutoff = now - windowSeconds;
+    // clearedAt: samples at or before it were reviewed by staff and no longer count; the new sample always does
+    private static double windowSum(Deque<Sample> window, long now, long windowSeconds, double newAmount,
+                                    long clearedAt) {
+        long cutoff = Math.max(now - windowSeconds, clearedAt + 1);
         while (!window.isEmpty() && window.peekFirst().time() < cutoff) {
             window.removeFirst();
         }
+        window.addLast(new Sample(now, newAmount));
         double sum = 0.0;
         for (Sample sample : window) {
             sum += sample.amount();

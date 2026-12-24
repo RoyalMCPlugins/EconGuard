@@ -41,7 +41,7 @@ public final class Ledger {
 
     public enum Type { SQLITE, MYSQL }
 
-    static final int SCHEMA_VERSION = 2;
+    static final int SCHEMA_VERSION = 3;
 
     /** What a ledger row measures: money that moved, or items that changed hands. */
     public static final String MONEY = "money";
@@ -201,6 +201,9 @@ public final class Ledger {
             if (from < 2) {
                 addKindColumn(connection);
             }
+            if (from < 3) {
+                createFlagHistory(connection);
+            }
         });
         if (before < SCHEMA_VERSION) {
             plugin.getLogger().info("Database schema migrated from version " + before + " to " + SCHEMA_VERSION + ".");
@@ -216,6 +219,48 @@ public final class Ledger {
         }
         try (Statement statement = connection.createStatement()) {
             statement.executeUpdate("ALTER TABLE ledger ADD COLUMN kind VARCHAR(16) NOT NULL DEFAULT 'money'");
+        }
+    }
+
+    // Every cleared flag, with when and by whom. The latest clear of a player is also where the detection
+    // windows start again, on every server, so a cleared player is not re-flagged by the money that was
+    // already looked at.
+    private void createFlagHistory(Connection connection) throws SQLException {
+        String ddl = mysql() ? """
+                CREATE TABLE IF NOT EXISTS flag_history (
+                    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+                    uuid VARCHAR(36) NOT NULL,
+                    username VARCHAR(32),
+                    type VARCHAR(64) NOT NULL,
+                    reason VARCHAR(512),
+                    raised_at BIGINT,
+                    cleared_at BIGINT NOT NULL,
+                    cleared_by VARCHAR(64),
+                    note VARCHAR(512),
+                    KEY idx_flag_history_uuid (uuid, cleared_at),
+                    KEY idx_flag_history_cleared (cleared_at)
+                ) DEFAULT CHARSET=utf8mb4
+                """ : """
+                CREATE TABLE IF NOT EXISTS flag_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    uuid TEXT NOT NULL,
+                    username TEXT,
+                    type TEXT NOT NULL,
+                    reason TEXT,
+                    raised_at INTEGER,
+                    cleared_at INTEGER NOT NULL,
+                    cleared_by TEXT,
+                    note TEXT
+                )
+                """;
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate(ddl);
+            if (!mysql()) {
+                statement.executeUpdate(
+                        "CREATE INDEX IF NOT EXISTS idx_flag_history_uuid ON flag_history(uuid, cleared_at)");
+                statement.executeUpdate(
+                        "CREATE INDEX IF NOT EXISTS idx_flag_history_cleared ON flag_history(cleared_at)");
+            }
         }
     }
 
@@ -843,9 +888,51 @@ public final class Ledger {
     private void loadFlagCache() {
         try {
             flaggedCache = readFlags();
+            readClears().forEach(this::noteCleared);
         } catch (SQLException exception) {
             plugin.getLogger().warning("Could not preload the flag cache: " + exception.getMessage());
         }
+    }
+
+    // how far back clears are read: longer than any detection window anyone sets
+    private static final long CLEARS_LOOKBACK_SECONDS = 7L * 24 * 3600;
+    private final java.util.Map<UUID, Long> clearedAt = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * The epoch second this player's flags were last cleared, on any server sharing the database (as of
+     * the last refresh), or 0. Money received up to that second has been looked at by staff: the
+     * detection windows count only what arrived after it. O(1), any thread.
+     */
+    public long clearedAt(UUID uuid) {
+        return uuid == null ? 0L : clearedAt.getOrDefault(uuid, 0L);
+    }
+
+    private void noteCleared(UUID uuid, long time) {
+        clearedAt.merge(uuid, time, Math::max);
+    }
+
+    private java.util.Map<UUID, Long> readClears() throws SQLException {
+        java.util.Map<UUID, Long> clears = new java.util.HashMap<>();
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT uuid, MAX(cleared_at) FROM flag_history WHERE cleared_at >= ? GROUP BY uuid")) {
+            statement.setLong(1, Instant.now().getEpochSecond() - CLEARS_LOOKBACK_SECONDS);
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    try {
+                        clears.put(UUID.fromString(rs.getString(1)), rs.getLong(2));
+                    } catch (IllegalArgumentException ignored) {
+                        // a malformed row clears nobody
+                    }
+                }
+            }
+        }
+        return clears;
+    }
+
+    private void pruneClears() {
+        long since = Instant.now().getEpochSecond() - CLEARS_LOOKBACK_SECONDS;
+        clearedAt.values().removeIf(time -> time < since);
     }
 
     /**
@@ -859,12 +946,17 @@ public final class Ledger {
         }
         long before = flagChanges.get();
         try {
+            // flags first, then clears: a clear that lands between the two reads is then in the clears
             java.util.Map<UUID, java.util.Set<String>> fresh = readFlags();
+            java.util.Map<UUID, Long> clears = readClears();
             synchronized (flagChanges) {
+                // clear times before the flags, so no payment sees a player unflagged with the old money
+                clears.forEach(this::noteCleared);
                 if (flagChanges.get() == before) {
                     flaggedCache = fresh;
                 }
             }
+            pruneClears();
         } catch (SQLException exception) {
             plugin.getLogger().warning("Could not refresh flags from the database: " + exception.getMessage());
         }
@@ -977,10 +1069,48 @@ public final class Ledger {
     }
 
     public boolean clearFlag(UUID uuid) {
-        try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement("DELETE FROM flags WHERE uuid = ?")) {
-            statement.setString(1, uuid.toString());
-            boolean cleared = statement.executeUpdate() > 0;
+        return clearFlag(uuid, null);
+    }
+
+    /**
+     * Clears every flag of a player and records each in {@code flag_history} with {@code clearedBy}
+     * (a staff name, "console", or null when an API caller did not say). Blocks on the database.
+     */
+    public boolean clearFlag(UUID uuid, String clearedBy) {
+        long now = Instant.now().getEpochSecond();
+        try {
+            boolean cleared = db.inTransaction(tx -> {
+                Connection connection = tx.connection();
+                // lock the rows first, so two servers clearing the same player wait for each other
+                // instead of deadlocking between the copy and the delete
+                int held = 0;
+                try (PreparedStatement lock = connection.prepareStatement(
+                        "SELECT type FROM flags WHERE uuid = ?" + tx.dialect().forUpdate())) {
+                    lock.setString(1, uuid.toString());
+                    try (ResultSet rs = lock.executeQuery()) {
+                        while (rs.next()) {
+                            held++;
+                        }
+                    }
+                }
+                if (held == 0) {
+                    return false;
+                }
+                try (PreparedStatement history = connection.prepareStatement(HISTORY_INSERT + " WHERE uuid = ?");
+                     PreparedStatement delete = connection.prepareStatement("DELETE FROM flags WHERE uuid = ?")) {
+                    history.setLong(1, now);
+                    history.setString(2, fit(clearedBy, 64));
+                    history.setString(3, uuid.toString());
+                    history.executeUpdate();
+                    delete.setString(1, uuid.toString());
+                    return delete.executeUpdate() > 0;
+                }
+            });
+            // the clear time goes in before the flag leaves the mirror, so a payment checked in between
+            // never sees the player unflagged with the old money still counting
+            if (cleared) {
+                noteCleared(uuid, now);
+            }
             // removed even when nothing was deleted here: another server may have cleared it first
             changeFlags(cache -> cache.remove(uuid));
             return cleared;
@@ -991,14 +1121,49 @@ public final class Ledger {
     }
 
     public void clearFlags() {
-        try (Connection connection = dataSource.getConnection();
-             Statement statement = connection.createStatement()) {
-            statement.executeUpdate("DELETE FROM flags");
+        clearFlags(null);
+    }
+
+    /** Clears every flag of every player, recording each in {@code flag_history}. Blocks on the database. */
+    public void clearFlags(String clearedBy) {
+        long now = Instant.now().getEpochSecond();
+        try {
+            List<UUID> players = db.inTransaction(tx -> {
+                Connection connection = tx.connection();
+                List<UUID> locked = new ArrayList<>();
+                // the locked read decides who is cleared, so a flag raised meanwhile is either in it or kept
+                try (Statement lock = connection.createStatement();
+                     ResultSet rs = lock.executeQuery("SELECT uuid FROM flags" + tx.dialect().forUpdate())) {
+                    while (rs.next()) {
+                        try {
+                            UUID uuid = UUID.fromString(rs.getString(1));
+                            if (!locked.contains(uuid)) {
+                                locked.add(uuid);
+                            }
+                        } catch (IllegalArgumentException ignored) {
+                            // deleted with the rest
+                        }
+                    }
+                }
+                try (PreparedStatement history = connection.prepareStatement(HISTORY_INSERT);
+                     Statement delete = connection.createStatement()) {
+                    history.setLong(1, now);
+                    history.setString(2, fit(clearedBy, 64));
+                    history.executeUpdate();
+                    delete.executeUpdate("DELETE FROM flags");
+                }
+                return locked;
+            });
+            players.forEach(uuid -> noteCleared(uuid, now));
             changeFlags(java.util.Map::clear);
         } catch (SQLException exception) {
             plugin.getLogger().severe("Could not clear flags: " + exception.getMessage());
         }
     }
+
+    private static final String HISTORY_INSERT = """
+            INSERT INTO flag_history (uuid, username, type, reason, raised_at, cleared_at, cleared_by)
+            SELECT uuid, username, type, reason, created_at, ?, ? FROM flags""";
 
     /**
      * Prunes old ledger rows beyond the per-player cap. The first pass covers every player; later passes

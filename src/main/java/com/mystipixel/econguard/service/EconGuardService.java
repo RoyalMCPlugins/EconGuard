@@ -354,6 +354,16 @@ public final class EconGuardService implements EconGuardAPI {
         ledger.clearFlags();
     }
 
+    /** {@link #clearFlag(UUID)} that records who cleared it. */
+    public boolean clearFlag(UUID player, String clearedBy) {
+        return ledger.clearFlag(player, clearedBy);
+    }
+
+    /** {@link #clearFlags()} that records who cleared them. */
+    public void clearFlags(String clearedBy) {
+        ledger.clearFlags(clearedBy);
+    }
+
     @Override
     public List<MoneyEvent> getHistory(UUID player, int limit) {
         return ledger.recent(player, limit);

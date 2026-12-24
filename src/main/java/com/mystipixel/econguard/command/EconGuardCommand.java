@@ -100,14 +100,14 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
         if (args.length >= 2 && args[1].equalsIgnoreCase("clear")) {
             if (args.length >= 3) {
                 OfflinePlayer target = Bukkit.getOfflinePlayer(args[2]);
-                boolean cleared = service.clearFlag(target.getUniqueId());
+                boolean cleared = service.clearFlag(target.getUniqueId(), sender.getName());
                 if (cleared) {
                     messages.send(sender, "flags.cleared-one", "player", args[2]);
                 } else {
                     messages.send(sender, "flags.not-found", "player", args[2]);
                 }
             } else {
-                service.clearFlags();
+                service.clearFlags(sender.getName());
                 messages.send(sender, "flags.cleared-all");
             }
             return;

@@ -275,7 +275,8 @@ Add it as a `provided` dependency and `softdepend: [EconGuard]` in your `plugin.
 
 ## Storage
 
-SQLite (`econguard.db`). Two tables: the money ledger and the flag list. Writes are async; the ledger
+SQLite (`econguard.db`). Three tables: the money ledger, the flag list and the history of cleared
+flags (who cleared which flag, and when). Writes are async; the ledger
 is pruned to `max-rows-per-player` on startup and once a day so it can't grow unbounded on a long-lived server.
 
 MySQL is supported too, for one server or for several.
@@ -292,11 +293,13 @@ Point every server at the same MySQL/MariaDB database and they share one ledger 
 `/econguard history` shows a player's payments from every server.
 
 - **Upgrade every server together when the ledger format changes.** The version that added item
-  transfers moved the ledger to schema 2. Once one server has started on it, a server still on an
-  older EconGuard refuses to start its storage against that database until it is updated too.
+  transfers moved the ledger to schema 2, and the flag history moved it to schema 3. Once one server
+  has started on a new schema, a server still on an older EconGuard refuses to start its storage against that database until it is updated too.
 - **Flags reach every server.** Each server re-reads the flags every `refresh-seconds`, so a player
   flagged on one server is refused on the others (with `block-flagged-trades`) within that time, and
-  clearing a flag clears it everywhere.
+  clearing a flag clears it everywhere. Clearing also starts that player's velocity and collusion
+  totals over on every server, so the money staff already looked at does not raise the flag again.
+  A server still on an older EconGuard keeps no record of its clears, so clear flags on an updated one.
 - **A flag is announced once**, in chat and on Discord, by the server that raised it first. Staff on
   the other servers see it in `/econguard flags` and in the count shown when they join.
 - **Detection counts payments from every server.** The velocity and collusion totals read the shared
