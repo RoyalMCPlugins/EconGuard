@@ -87,7 +87,7 @@ public final class Ledger {
     private final java.util.concurrent.atomic.AtomicInteger queuedRows = new java.util.concurrent.atomic.AtomicInteger();
     private PendingRows pending;
     // set while flushes fail for reasons other than a bad row; guarded by flushLock
-    private long outageSince;
+    private volatile long outageSince;
     private long lastOutageWarning;
     private long spilledDuringOutage;
     private final ReentrantLock flushLock = new ReentrantLock();
@@ -166,7 +166,6 @@ public final class Ledger {
             this.lease = new Lease(db, "econguard", serverId);
             lease.createTable();
             loadFlagCache();
-            loadPending();
             plugin.getLogger().info("EconGuard connected to " + type + " storage"
                     + (mysql() ? " as server " + serverId + "." : "."));
             return true;
@@ -411,7 +410,11 @@ public final class Ledger {
 
     // Before a read: waits for rows queued or still being written, so the read sees them.
     private void flushBeforeRead() {
-        if (writeQueue.isEmpty() && !flushLock.isLocked()) {
+        if (outageSince != 0) {
+            // the database is not answering: a flush would hold this thread for a connection timeout
+            return;
+        }
+        if (writeQueue.isEmpty() && !flushLock.isLocked() && (pending == null || !pending.exists())) {
             return;
         }
         flushLock.lock();
@@ -424,6 +427,19 @@ public final class Ledger {
 
     // false when the database could not be reached, so close() stops instead of waiting out every retry
     private boolean flushQueued() {
+        if (!writeQueued()) {
+            return false;
+        }
+        if (queuedRows.get() == 0 && pending != null && pending.exists()) {
+            // rows saved to the file by a shutdown or a long outage: one batch at a time, so a crash while
+            // they are written loses at most that batch
+            loadPending(FLUSH_BATCH_CAP);
+            return writeQueued();
+        }
+        return true;
+    }
+
+    private boolean writeQueued() {
         if (dataSource == null) {
             return false;
         }
@@ -433,10 +449,6 @@ public final class Ledger {
             batch.add(queued);
         }
         if (batch.isEmpty()) {
-            if (pending != null && pending.exists()) {
-                // the database is back after rows went to the file: they go out with the next flushes
-                loadPending();
-            }
             return true;
         }
         try (Connection connection = dataSource.getConnection()) {
@@ -559,19 +571,27 @@ public final class Ledger {
         if (first) {
             outageSince = now;
         }
-        String spillNote = "";
-        if (queuedRows.get() + rows.size() > MAX_QUEUED && pending != null) {
+        rows.forEach(this::enqueue);
+        // rows keep arriving while each flush waits out a connection timeout, so the cap is checked on the
+        // whole queue, not only on the batch that failed
+        int excess = queuedRows.get() - MAX_QUEUED;
+        if (excess > 0 && pending != null) {
+            List<Queued> spill = new ArrayList<>(excess);
+            Queued row;
+            while (spill.size() < excess && (row = poll()) != null) {
+                spill.add(row);
+            }
             try {
-                pending.append(rows.stream().map(Ledger::entry).toList());
-                spilledDuringOutage += rows.size();
-                spillNote = " " + spilledDuringOutage + " rows are saved in " + PendingRows.FILE_NAME + ".";
-                rows = List.of();
+                pending.append(spill.stream().map(Ledger::entry).toList());
+                spilledDuringOutage += spill.size();
             } catch (java.io.IOException exception) {
                 plugin.getLogger().log(Level.WARNING, "Could not save ledger rows to " + pending.file()
                         + "; keeping them in memory.", exception);
+                spill.forEach(this::enqueue);
             }
         }
-        rows.forEach(this::enqueue);
+        String spillNote = spilledDuringOutage > 0
+                ? " " + spilledDuringOutage + " rows were moved to " + PendingRows.FILE_NAME + "." : "";
         if (first || now - lastOutageWarning >= OUTAGE_WARNING_SECONDS) {
             lastOutageWarning = now;
             plugin.getLogger().warning(problem + ". " + queuedRows.get() + " ledger rows are waiting and will be"
@@ -593,25 +613,23 @@ public final class Ledger {
     }
 
     // Rows saved to the pending file by the last shutdown or a long outage go back to the queue.
-    private void loadPending() {
-        if (pending == null || !pending.exists()) {
-            return;
-        }
-        flushLock.lock();
+    // Called under flushLock, with the queue empty.
+    private void loadPending(int limit) {
         try {
             int[] unreadable = new int[1];
-            List<PendingRows.Entry> rows = pending.take(MAX_QUEUED / 2, unreadable);
+            List<PendingRows.Entry> rows = pending.take(limit, unreadable);
             for (PendingRows.Entry row : rows) {
                 enqueue(new Queued(row.event(), row.time(), row.attempts(), row.kind()));
             }
-            plugin.getLogger().info("Loaded " + rows.size() + " ledger rows from " + PendingRows.FILE_NAME
-                    + " that could not be written earlier" + (pending.exists() ? "; the rest follow later." : ".")
-                    + (unreadable[0] > 0 ? " " + unreadable[0] + " unreadable lines were skipped." : ""));
+            if (unreadable[0] > 0) {
+                plugin.getLogger().warning("Skipped " + unreadable[0] + " unreadable lines in " + pending.file() + ".");
+            }
+            if (!pending.exists()) {
+                plugin.getLogger().info("Every ledger row from " + PendingRows.FILE_NAME + " has been loaded.");
+            }
         } catch (java.io.IOException exception) {
             plugin.getLogger().log(Level.WARNING, "Could not read " + pending.file()
-                    + "; the rows in it stay there until the next start.", exception);
-        } finally {
-            flushLock.unlock();
+                    + "; the rows in it stay there for a later try.", exception);
         }
     }
 
@@ -1111,7 +1129,8 @@ public final class Ledger {
         // one flush takes at most FLUSH_BATCH_CAP rows; a row the database keeps refusing gives up after
         // FLUSH_ATTEMPTS. Stops when the database cannot be reached, rather than waiting out the connection
         // timeout each pass, and saves what is left to the pending file for the next start.
-        for (int pass = 0; !writeQueue.isEmpty() && pass < 1000; pass++) {
+        // During an outage nothing is tried: each try would hold the server's shutdown for a connection timeout.
+        for (int pass = 0; outageSince == 0 && !writeQueue.isEmpty() && pass < 1000; pass++) {
             if (!flushQueued()) {
                 break;
             }

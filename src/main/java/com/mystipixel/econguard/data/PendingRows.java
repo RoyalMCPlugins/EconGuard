@@ -7,6 +7,9 @@ import com.mystipixel.econguard.api.MoneyEvent;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.channels.FileChannel;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -44,17 +47,44 @@ final class PendingRows {
         return Files.isRegularFile(file);
     }
 
-    /** Adds rows to the end of the file, creating it if needed. */
+    /**
+     * Adds rows to the end of the file, creating it if needed, in one write that is synced to disk. If the
+     * write fails the file is cut back to its old length, so no row ends up both in the file and with the caller.
+     */
     void append(Collection<Entry> rows) throws IOException {
         if (rows.isEmpty()) {
             return;
         }
         Files.createDirectories(file.getParent());
-        try (BufferedWriter writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8,
-                StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
-            for (Entry row : rows) {
-                writer.write(encode(row));
-                writer.newLine();
+        StringBuilder text = new StringBuilder();
+        for (Entry row : rows) {
+            text.append(encode(row)).append('\n');
+        }
+        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+                StandardOpenOption.READ)) {
+            long before = channel.size();
+            if (before > 0) {
+                // a line cut off by a crash would swallow the first new row
+                ByteBuffer last = ByteBuffer.allocate(1);
+                channel.read(last, before - 1);
+                if (last.get(0) != '\n') {
+                    text.insert(0, '\n');
+                }
+            }
+            ByteBuffer bytes = StandardCharsets.UTF_8.encode(CharBuffer.wrap(text));
+            try {
+                channel.position(before);
+                while (bytes.hasRemaining()) {
+                    channel.write(bytes);
+                }
+                channel.force(true);
+            } catch (IOException failed) {
+                try {
+                    channel.truncate(before);
+                } catch (IOException ignored) {
+                    // the caller still has the rows; a partial tail is a cut-off line the reader skips
+                }
+                throw failed;
             }
         }
     }

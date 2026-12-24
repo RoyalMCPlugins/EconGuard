@@ -65,7 +65,7 @@ class LedgerOutageTest {
     void aLongOutageMovesRowsPastTheCapToTheFileAndBack() throws Exception {
         Ledger ledger = open();
         takeDown();
-        for (int i = 0; i < Ledger.MAX_QUEUED + 500; i++) {
+        for (int i = 0; i < Ledger.MAX_QUEUED + 5000; i++) {
             ledger.record(payment(1));
         }
         ledger.flush();
@@ -82,7 +82,7 @@ class LedgerOutageTest {
         try (Connection c = raw(); Statement st = c.createStatement();
              java.sql.ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM ledger")) {
             rs.next();
-            assertEquals(Ledger.MAX_QUEUED + 500, rs.getInt(1));
+            assertEquals(Ledger.MAX_QUEUED + 5000, rs.getInt(1));
         }
     }
 
@@ -102,8 +102,8 @@ class LedgerOutageTest {
 
         bringBack();
         Ledger next = open();
-        assertFalse(Files.exists(folder().resolve(PendingRows.FILE_NAME)), "the file is removed once loaded");
         List<Ledger.Row> rows = next.recentRows(player, 10);
+        assertFalse(Files.exists(folder().resolve(PendingRows.FILE_NAME)), "the file is removed once written");
         assertEquals(3, rows.size());
         assertEquals(1, rows.stream().filter(Ledger.Row::items).count(), "the row keeps its kind");
         assertTrue(Double.isNaN(rows.stream().filter(r -> r.event().amount() == 300).findFirst().orElseThrow()
@@ -136,6 +136,26 @@ class LedgerOutageTest {
         assertEquals(1234, back.time());
         assertEquals(2, back.attempts());
         assertEquals(Ledger.ITEMS, back.kind());
+
+        MoneyEvent bare = new MoneyEvent(player, null, "bank", "deposit", 1, true, null, null, null, Double.NaN, null);
+        MoneyEvent bareBack = PendingRows.decode(PendingRows.encode(new PendingRows.Entry(bare, 1, 0, Ledger.MONEY))).event();
+        assertEquals(bare.counterparty(), bareBack.counterparty());
+        assertEquals(bare.playerName(), bareBack.playerName());
+        assertEquals(bare.note(), bareBack.note());
+        assertTrue(Double.isNaN(bareBack.balanceAfter()));
+    }
+
+    @Test
+    void readsDoNotWaitOnADatabaseThatIsAway() throws Exception {
+        Ledger ledger = open();
+        takeDown();
+        ledger.record(payment(1));
+        ledger.flush();
+        bringBack();
+        // the outage is still marked until the next successful flush, so the read goes straight to the table
+        assertEquals(0, ledger.recent(player, 10).size());
+        ledger.flush();
+        assertEquals(1, ledger.recent(player, 10).size());
     }
 
     @Test
@@ -148,10 +168,14 @@ class LedgerOutageTest {
         rows.append(entries);
         Files.writeString(rows.file(), "{\"time\":", java.nio.file.StandardOpenOption.APPEND);
 
+        rows.append(List.of(new PendingRows.Entry(payment(9), 9, 0, Ledger.MONEY)));
+
         int[] bad = new int[1];
         assertEquals(3, rows.take(3, bad).size());
         assertTrue(rows.exists());
-        assertEquals(2, rows.take(3, bad).size());
+        List<PendingRows.Entry> rest = rows.take(5, bad);
+        assertEquals(3, rest.size(), "a row appended after a cut-off line is still read");
+        assertEquals(9, rest.get(2).time());
         assertEquals(1, bad[0]);
         assertFalse(rows.exists());
     }
