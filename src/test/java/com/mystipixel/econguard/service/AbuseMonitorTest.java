@@ -62,6 +62,7 @@ class AbuseMonitorTest {
     private AbuseMonitor monitor;
     private MockedStatic<Bukkit> bukkit;
     private BukkitScheduler scheduler;
+    private final org.bukkit.plugin.PluginManager events = mock(org.bukkit.plugin.PluginManager.class);
     private final MutableClock clock = new MutableClock();
 
     @BeforeEach
@@ -80,6 +81,7 @@ class AbuseMonitorTest {
         scheduler = mock(BukkitScheduler.class);
         when(plugin.getServer()).thenReturn(server);
         when(server.getScheduler()).thenReturn(scheduler);
+        when(server.getPluginManager()).thenReturn(events);
         when(scheduler.runTask(eq(plugin), any(Runnable.class))).thenAnswer(inline());
         when(scheduler.runTaskAsynchronously(eq(plugin), any(Runnable.class))).thenAnswer(inline());
 
@@ -573,6 +575,65 @@ class AbuseMonitorTest {
         monitor.paidWithUnpriced(alt, "alt", "payer", "trade", 10_000, 1);
         verify(alerter, times(2)).alert(anyString());
         assertFalse(ledger.isFlaggedFast(alt), "an alert, never a flag");
+    }
+
+    @Test
+    void aSourceCanHaveItsOwnLargeTransactionAmount() {
+        config.set("detection.young-incoming-transfer", 0);
+        config.set("detection.large-transaction", 100.0);
+        config.set("detection.large-transaction-sources.Bank", 1000.0);
+        monitor.analyze(transfer(500));
+        verify(alerter, never()).alert(anyString());
+        monitor.analyze(transfer(1000));
+        verify(alerter, times(1)).alert(anyString());
+        config.set("detection.large-transaction-sources.Bank", 0);
+        monitor.analyze(transfer(5000));
+        verify(alerter, times(1)).alert(anyString());
+    }
+
+    @Test
+    void aCooldownKeepsLargeTransactionAlertsApart() {
+        config.set("detection.young-incoming-transfer", 0);
+        config.set("detection.large-transaction", 100.0);
+        config.set("detection.large-transaction-cooldown-seconds", 60);
+        monitor.analyze(transfer(500));
+        monitor.analyze(transfer(500));
+        verify(alerter, times(1)).alert(anyString());
+        clock.advanceSeconds(60);
+        monitor.sweep();
+        monitor.analyze(transfer(500));
+        verify(alerter, times(2)).alert(anyString());
+    }
+
+    @Test
+    void aPayerOnCooldownDoesNotSilenceTheReceiver() {
+        config.set("detection.young-incoming-transfer", 0);
+        config.set("detection.large-transaction", 100.0);
+        config.set("detection.large-transaction-cooldown-seconds", 60);
+        monitor.analyze(MoneyEvent.builder(payer, "payer").source("shop").amount(500).build());
+        monitor.analyze(sent(900));
+        verify(alerter, times(1)).alert(anyString());
+        monitor.analyze(transfer(900));
+        verify(alerter, times(2)).alert(anyString());
+    }
+
+    @Test
+    void raisingAndClearingAFlagFireEvents() {
+        bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
+        monitor.analyze(transfer(500));
+        EconGuardService service = new EconGuardService(plugin, ledger, monitor);
+        assertTrue(service.clearFlag(alt, "Moderator", "bought a rank"));
+        assertFalse(service.clearFlag(alt, "Moderator", null));
+
+        var fired = org.mockito.ArgumentCaptor.forClass(org.bukkit.event.Event.class);
+        verify(events, times(2)).callEvent(fired.capture());
+        var raised = (com.mystipixel.econguard.api.EconGuardFlagEvent) fired.getAllValues().get(0);
+        var cleared = (com.mystipixel.econguard.api.EconGuardFlagEvent) fired.getAllValues().get(1);
+        assertEquals(com.mystipixel.econguard.api.EconGuardFlagEvent.Change.RAISED, raised.getChange());
+        assertEquals(com.mystipixel.econguard.api.EconGuardFlagEvent.Change.CLEARED, cleared.getChange());
+        assertEquals("young-incoming", cleared.getFlag().type());
+        assertEquals("Moderator", cleared.getStaff());
+        assertEquals("bought a rank", cleared.getNote());
     }
 
     private Ledger sharedLedger() {

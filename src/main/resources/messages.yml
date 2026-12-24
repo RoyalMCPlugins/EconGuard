@@ -10,13 +10,19 @@ reload-storage: "&eChanges to storage take effect after a restart."
 unknown-player: "&eNobody called %player% has played here."
 limit-not-number: "&cLimit must be a number."
 limit-out-of-range: "&cLimit must be from 1 to %max%."
+days-out-of-range: "&cDays must be a number from 1 to %max%."
 
 # /econguard with no or an unknown subcommand.
 help:
   - "&eEconGuard commands:"
-  - "&7/econguard flags [clear [player]]"
-  - "&7/econguard history <player> [limit]"
+  - "&7/econguard flags"
+  - "&7/econguard flags note <player> <text>"
+  - "&7/econguard flags clear <player> [note]"
+  - "&7/econguard flags cleared [player] [limit]"
+  - "&7/econguard history <player> [limit] [filters]"
   - "&7/econguard pair <player> <player> [limit]"
+  - "&7/econguard who-paid <player> [days]"
+  - "&7/econguard economy [days]"
   - "&7/econguard stats"
   - "&7/econguard reload"
 
@@ -25,12 +31,26 @@ flags:
   not-found: "&eNo flag found for %player%."
   cleared-all: "&aCleared all flags."
   empty: "&aNo anti-abuse flags. All clear."
-  header: "&eEconGuard flags (%count%): &7/econguard flags clear [player]"
+  clear-usage: "&cUsage: /econguard flags clear <player> [note], or /econguard flags clear --all [note] for everyone"
+  clear-failed: "&cThe flags could not be cleared; see the console."
+  header: "&eEconGuard flags (%count%): &7/econguard flags clear <player> [note]"
   # %reason% is the reason saved with the flag when it was raised.
   line: "&c• &e%player% &8[%type%] &7%reason% &8(%minutes%m ago)"
+  # Under a flag staff left a note on.
+  note-line: "&8    %staff%: &f%note%"
+  note-usage: "&cUsage: /econguard flags note <player> <text>"
+  noted: "&aNote saved on %player%'s flag."
+  # /econguard flags cleared
+  none-cleared: "&eNo cleared flags on record."
+  cleared-header: "&eCleared flags (%count%, newest first):"
+  # %raised% is when the flag was raised. %note% is cleared-note below, or empty.
+  cleared-line: "&8%time% &7%staff% cleared &e%player% &8[%type%] &7%reason% &8(raised %raised%)%note%"
+  cleared-note: " &7Note: &f%note%"
 
 history:
-  usage: "&cUsage: /econguard history <player> [limit]"
+  usage: "&cUsage: /econguard history <player> [limit] [page:2] [source:bank] [since:7d] [min:1000] [with:Player]"
+  # Shown when there are older entries. %filters% is what was typed, with a space in front.
+  more: "&7More: /econguard history %player% %limit% page:%page%%filters%"
   empty: "&eNo ledger history for %player%."
   header: "&eLedger for %player% (%count%):"
   # %direction% is incoming or outgoing below; %counterparty% and %item% are empty when not set.
@@ -60,6 +80,30 @@ pair:
   incoming: "&a→ "
   outgoing: "&c← "
   item: " &8[%item%]"
+
+who-paid:
+  usage: "&cUsage: /econguard who-paid <player> [days]"
+  empty: "&eNo player paid %player% in the last %days% day(s)."
+  header: "&eWho paid &f%player% &ein the last %days% day(s):"
+  line: "&7  %payer%: &a%amount% &8(%count%)"
+
+# /econguard economy and the daily Discord report (which leaves the colours out).
+economy:
+  empty: "&eNo money movements on record for these days. Totals are kept from the update that added this report."
+  header: "&eEconomy from %from% to %to%:"
+  digest-header: "[EconGuard] Economy on %day%"
+  created: "&7Paid out by the server: &a%amount%"
+  removed: "&7Taken out by the server: &c%amount%"
+  # %count% is how many payments
+  line: "&8  %source%/%action%: &f%amount% &8(%count%)"
+  rest: "&8  %count% more: &f%amount%"
+  net: "&7Net change: &f%amount%"
+  between-players: "&7Paid between players: &f%amount%"
+  # Paid by one player but not received by the other yet: open bids, sales to collect, a tax. Negative when
+  # more arrived than was paid in these days. Not counted in the net change.
+  held: "&7Still on its way between players: &f%amount%"
+  by-day: "&7Net change by day:"
+  day: "&8  %day%: &f%amount%"
 
 # How an item row tells what the items were worth when they changed hands.
 items:

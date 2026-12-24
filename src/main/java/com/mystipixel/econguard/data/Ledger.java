@@ -42,7 +42,7 @@ public final class Ledger {
 
     public enum Type { SQLITE, MYSQL }
 
-    static final int SCHEMA_VERSION = 4;
+    static final int SCHEMA_VERSION = 5;
 
     /** What a ledger row measures: money that moved, or items that changed hands. */
     public static final String MONEY = "money";
@@ -55,6 +55,8 @@ public final class Ledger {
     private static final long PRUNE_OVERLAP_SECONDS = 3600;
 
     private static final int FLUSH_BATCH_CAP = 2000;
+    private static final int MYSQL_DEADLOCK = 1213;
+    private static final int DEADLOCK_ATTEMPTS = 3;
     private static final String SQLITE_FLAGS_DDL = """
             CREATE TABLE IF NOT EXISTS %s (
                 uuid TEXT NOT NULL,
@@ -172,6 +174,12 @@ public final class Ledger {
             if (from < 4) {
                 createAccounts(connection);
             }
+            if (from < 5) {
+                addColumn(connection, "flags", "note", "VARCHAR(512)");
+                addColumn(connection, "flags", "noted_by", "VARCHAR(64)");
+                EconomyTotals.createTables(connection, mysql());
+                addTimeIndex(connection);
+            }
         });
         if (before < SCHEMA_VERSION) {
             plugin.getLogger().info("Database schema migrated from version " + before + " to " + SCHEMA_VERSION + ".");
@@ -187,6 +195,32 @@ public final class Ledger {
         }
         try (Statement statement = connection.createStatement()) {
             statement.executeUpdate("ALTER TABLE ledger ADD COLUMN kind VARCHAR(16) NOT NULL DEFAULT 'money'");
+        }
+    }
+
+    // each step checks first, so a half-finished upgrade on MySQL (which commits every statement) can run again
+    private static void addColumn(Connection connection, String table, String column, String type) throws SQLException {
+        try (ResultSet columns = connection.getMetaData().getColumns(connection.getCatalog(), null, table, column)) {
+            if (columns.next()) {
+                return;
+            }
+        }
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate("ALTER TABLE " + table + " ADD COLUMN " + column + " " + type);
+        }
+    }
+
+    // for the daily prune, which looks for rows by age alone
+    private static void addTimeIndex(Connection connection) throws SQLException {
+        try (ResultSet indexes = connection.getMetaData().getIndexInfo(connection.getCatalog(), null, "ledger", false, true)) {
+            while (indexes.next()) {
+                if ("idx_ledger_created".equalsIgnoreCase(indexes.getString("INDEX_NAME"))) {
+                    return;
+                }
+            }
+        }
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate("CREATE INDEX idx_ledger_created ON ledger(created_at)");
         }
     }
 
@@ -553,13 +587,8 @@ public final class Ledger {
         try (Connection connection = connection()) {
             boolean previousAutoCommit = connection.getAutoCommit();
             connection.setAutoCommit(false);
-            try (PreparedStatement statement = connection.prepareStatement(INSERT_SQL)) {
-                for (Queued row : batch) {
-                    bindInsert(statement, row.event(), row.time(), row.kind());
-                    statement.addBatch();
-                }
-                statement.executeBatch();
-                connection.commit();
+            try {
+                insertBatch(connection, batch);
                 databaseBack();
             } catch (SQLException exception) {
                 connection.rollback();
@@ -569,7 +598,6 @@ public final class Ledger {
                     return false;
                 }
                 // one bad row fails the whole batch; write them one by one so only that row is retried
-                connection.setAutoCommit(true);
                 OneByOne result = insertOneByOne(connection, batch);
                 if (!result.refused().isEmpty()) {
                     retryRefused(result.refused(), "The database refused " + result.refused().size() + " of "
@@ -593,6 +621,27 @@ public final class Ledger {
             return false;
         }
         return true;
+    }
+
+    private void insertBatch(Connection connection, List<Queued> batch) throws SQLException {
+        for (int attempt = 1; ; attempt++) {
+            try (PreparedStatement statement = connection.prepareStatement(INSERT_SQL)) {
+                for (Queued row : batch) {
+                    bindInsert(statement, row.event(), row.time(), row.kind());
+                    statement.addBatch();
+                }
+                statement.executeBatch();
+                addToTotals(connection, batch);
+                connection.commit();
+                return;
+            } catch (SQLException exception) {
+                // two servers got in each other's way: nothing is wrong with the database, so go again at once
+                if (exception.getErrorCode() != MYSQL_DEADLOCK || !mysql() || attempt == DEADLOCK_ATTEMPTS) {
+                    throw exception;
+                }
+                connection.rollback();
+            }
+        }
     }
 
     // A value the database refuses (too long, bad number, constraint), as opposed to a lock or a lost connection.
@@ -632,7 +681,10 @@ public final class Ledger {
                 try {
                     bindInsert(statement, row.event(), row.time(), row.kind());
                     statement.executeUpdate();
+                    addToTotals(connection, List.of(row));
+                    connection.commit();
                 } catch (SQLException rowFailed) {
+                    connection.rollback();
                     if (!isDataError(rowFailed)) {
                         break;
                     }
@@ -644,6 +696,19 @@ public final class Ledger {
             // prepare or close failed; rows already inserted stay inserted
         }
         return new OneByOne(failed, new ArrayList<>(batch.subList(next, batch.size())));
+    }
+
+    // in the transaction that writes the rows, so the totals always match what the ledger was given
+    private void addToTotals(Connection connection, List<Queued> rows) throws SQLException {
+        List<MoneyEvent> events = new ArrayList<>();
+        List<Long> times = new ArrayList<>();
+        for (Queued row : rows) {
+            if (!ITEMS.equals(row.kind())) {
+                events.add(row.event());
+                times.add(row.time());
+            }
+        }
+        EconomyTotals.add(connection, mysql(), serverId, events, times);
     }
 
     // Rows the database refused (too long, bad value): retried a few times, then dropped with a warning.
@@ -763,7 +828,7 @@ public final class Ledger {
     }
 
     // the MySQL column sizes; a longer value from a third-party caller would fail its insert
-    private static String fit(String value, int max) {
+    static String fit(String value, int max) {
         if (value == null || value.length() <= max) {
             return value;
         }
@@ -785,17 +850,47 @@ public final class Ledger {
     }
 
     private List<Row> rows(UUID uuid, int limit, boolean moneyOnly) {
+        return rows(uuid, limit, moneyOnly, HistoryFilter.ALL);
+    }
+
+    /** {@link #recentRows} for the rows a filter lets through. */
+    public List<Row> recentRows(UUID uuid, int limit, HistoryFilter filter) {
+        return rows(uuid, limit, false, filter);
+    }
+
+    private List<Row> rows(UUID uuid, int limit, boolean moneyOnly, HistoryFilter filter) {
         flushBeforeRead(); // ensure just-enqueued rows are visible to history queries
+        StringBuilder where = new StringBuilder(moneyOnly ? " AND kind = 'money'" : "");
+        List<Object> values = new ArrayList<>(List.of(uuid.toString()));
+        if (filter.source() != null) {
+            where.append(" AND LOWER(source) = ?");
+            values.add(filter.source().toLowerCase(Locale.ROOT));
+        }
+        if (filter.since() > 0) {
+            where.append(" AND created_at >= ?");
+            values.add(filter.since());
+        }
+        if (filter.min() > 0) {
+            where.append(" AND amount >= ?");
+            values.add(filter.min());
+        }
+        if (filter.with() != null) {
+            where.append(" AND counterparty = ?");
+            values.add(filter.with().toString());
+        }
+        values.add(Math.max(1, limit));
+        values.add(Math.max(0, filter.offset()));
         String sql = """
                 SELECT uuid, username, source, action, amount, incoming, counterparty, counterparty_name,
                        item, balance_after, note, created_at, kind
-                FROM ledger WHERE uuid = ?%s ORDER BY created_at DESC, id DESC LIMIT ?
-                """.formatted(moneyOnly ? " AND kind = 'money'" : "");
+                FROM ledger WHERE uuid = ?%s ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?
+                """.formatted(where);
         List<Row> events = new ArrayList<>();
         try (Connection connection = connection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, uuid.toString());
-            statement.setInt(2, Math.max(1, limit));
+            for (int i = 0; i < values.size(); i++) {
+                statement.setObject(i + 1, values.get(i));
+            }
             try (ResultSet rs = statement.executeQuery()) {
                 while (rs.next()) {
                     events.add(new Row(readEvent(rs), rs.getLong("created_at"), rs.getString("kind")));
@@ -1087,10 +1182,6 @@ public final class Ledger {
         try {
             FlagSave saved = db.inTransaction(tx -> {
                 Connection connection = tx.connection();
-                long cleared = lastClear(connection, flag.player());
-                if (cleared > clearedBefore && cleared >= flag.timestamp()) {
-                    return FlagSave.CLEARED;
-                }
                 try (PreparedStatement insert = connection.prepareStatement(tx.dialect().insertIgnore()
                         + " INTO flags (uuid, username, type, reason, created_at) VALUES (?, ?, ?, ?, ?)")) {
                     insert.setString(1, flag.player().toString());
@@ -1099,7 +1190,18 @@ public final class Ledger {
                     insert.setString(4, flag.reason());
                     insert.setLong(5, flag.timestamp());
                     if (insert.executeUpdate() > 0) {
-                        return FlagSave.CREATED;
+                        // looked up after the insert, which waits for a clear another server has under way
+                        long cleared = lastClear(connection, flag.player(), tx.dialect().forUpdate());
+                        if (cleared <= clearedBefore || cleared < flag.timestamp()) {
+                            return FlagSave.CREATED;
+                        }
+                        try (PreparedStatement undo = connection.prepareStatement(
+                                "DELETE FROM flags WHERE uuid = ? AND type = ?")) {
+                            undo.setString(1, flag.player().toString());
+                            undo.setString(2, flag.type());
+                            undo.executeUpdate();
+                        }
+                        return FlagSave.CLEARED;
                     }
                 }
                 try (PreparedStatement statement = connection.prepareStatement(update)) {
@@ -1122,9 +1224,10 @@ public final class Ledger {
         }
     }
 
-    private static long lastClear(Connection connection, UUID uuid) throws SQLException {
+    // lock: a locking read also sees what was committed after this transaction started
+    private static long lastClear(Connection connection, UUID uuid, String lock) throws SQLException {
         try (PreparedStatement select = connection.prepareStatement(
-                "SELECT MAX(cleared_at) FROM flag_history WHERE uuid = ?")) {
+                "SELECT cleared_at FROM flag_history WHERE uuid = ? ORDER BY cleared_at DESC LIMIT 1" + lock)) {
             select.setString(1, uuid.toString());
             try (ResultSet rs = select.executeQuery()) {
                 return rs.next() ? rs.getLong(1) : 0L;
@@ -1133,18 +1236,25 @@ public final class Ledger {
     }
 
     public List<Flag> getFlags() {
-        String sql = "SELECT uuid, username, type, reason, created_at FROM flags ORDER BY created_at DESC";
-        List<Flag> flags = new ArrayList<>();
+        return notedFlags().stream().map(NotedFlag::flag).toList();
+    }
+
+    private static final String FLAG_SELECT = "SELECT uuid, username, type, reason, created_at, note, noted_by FROM flags";
+
+    private static NotedFlag readFlag(ResultSet rs) throws SQLException {
+        return new NotedFlag(new Flag(UUID.fromString(rs.getString("uuid")), rs.getString("username"),
+                rs.getString("type"), rs.getString("reason"), rs.getLong("created_at")),
+                rs.getString("note"), rs.getString("noted_by"));
+    }
+
+    /** The open flags with their notes, newest first. Blocks on the database. */
+    public List<NotedFlag> notedFlags() {
+        List<NotedFlag> flags = new ArrayList<>();
         try (Connection connection = connection();
              Statement statement = connection.createStatement();
-             ResultSet rs = statement.executeQuery(sql)) {
+             ResultSet rs = statement.executeQuery(FLAG_SELECT + " ORDER BY created_at DESC")) {
             while (rs.next()) {
-                flags.add(new Flag(
-                        UUID.fromString(rs.getString("uuid")),
-                        rs.getString("username"),
-                        rs.getString("type"),
-                        rs.getString("reason"),
-                        rs.getLong("created_at")));
+                flags.add(readFlag(rs));
             }
         } catch (SQLException exception) {
             plugin.getLogger().severe("Could not load flags: " + exception.getMessage());
@@ -1153,49 +1263,63 @@ public final class Ledger {
     }
 
     public boolean clearFlag(UUID uuid) {
-        return clearFlag(uuid, null);
+        return !clear(uuid, null, null).isEmpty();
+    }
+
+    public boolean clearFlag(UUID uuid, String clearedBy) {
+        return !clear(uuid, clearedBy, null).isEmpty();
+    }
+
+    /** A flag with what staff wrote about it. */
+    public record NotedFlag(Flag flag, String note, String notedBy) {
+    }
+
+    /** A flag that was cleared. {@code clearedBy} and {@code note} may be null. */
+    public record ClearedFlag(Flag flag, long clearedAt, String clearedBy, String note) {
     }
 
     /**
      * Clears every flag of a player and records each in {@code flag_history} with {@code clearedBy}
-     * (a staff name, "console", or null when an API caller did not say). Blocks on the database.
+     * (a staff name, "console", or null when an API caller did not say) and the note. A note already on the
+     * flag is kept in front of it. Blocks on the database.
+     *
+     * @return the flags that were cleared, empty when there were none or the database failed
      */
-    public boolean clearFlag(UUID uuid, String clearedBy) {
+    public List<ClearedFlag> clear(UUID uuid, String clearedBy, String note) {
         long now = Instant.now().getEpochSecond();
         try {
             long[] elsewhere = new long[1];
-            boolean cleared = db.inTransaction(tx -> {
+            List<ClearedFlag> cleared = db.inTransaction(tx -> {
                 Connection connection = tx.connection();
                 // lock the rows first, so two servers clearing the same player wait for each other
                 // instead of deadlocking between the copy and the delete
-                int held = 0;
+                List<ClearedFlag> held = new ArrayList<>();
                 try (PreparedStatement lock = connection.prepareStatement(
-                        "SELECT type FROM flags WHERE uuid = ?" + tx.dialect().forUpdate())) {
+                        FLAG_SELECT + " WHERE uuid = ?" + tx.dialect().forUpdate())) {
                     lock.setString(1, uuid.toString());
                     try (ResultSet rs = lock.executeQuery()) {
                         while (rs.next()) {
-                            held++;
+                            NotedFlag flag = readFlag(rs);
+                            held.add(new ClearedFlag(flag.flag(), now, fit(clearedBy, 64),
+                                    fit(joined(flag.note(), note), 512)));
                         }
                     }
                 }
-                if (held == 0) {
+                if (held.isEmpty()) {
                     // another server may have cleared it a moment ago: its clear starts the windows over here too
-                    elsewhere[0] = lastClear(connection, uuid);
-                    return false;
+                    elsewhere[0] = lastClear(connection, uuid, "");
+                    return held;
                 }
-                try (PreparedStatement history = connection.prepareStatement(HISTORY_INSERT + " WHERE uuid = ?");
-                     PreparedStatement delete = connection.prepareStatement("DELETE FROM flags WHERE uuid = ?")) {
-                    history.setLong(1, now);
-                    history.setString(2, fit(clearedBy, 64));
-                    history.setString(3, uuid.toString());
-                    history.executeUpdate();
+                saveCleared(connection, held);
+                try (PreparedStatement delete = connection.prepareStatement("DELETE FROM flags WHERE uuid = ?")) {
                     delete.setString(1, uuid.toString());
-                    return delete.executeUpdate() > 0;
+                    delete.executeUpdate();
                 }
+                return held;
             });
             // the clear time goes in before the flag leaves the mirror, so a payment checked in between
             // never sees the player unflagged with the old money still counting
-            if (cleared) {
+            if (!cleared.isEmpty()) {
                 noteCleared(uuid, now);
             } else if (elsewhere[0] > 0) {
                 noteCleared(uuid, elsewhere[0]);
@@ -1205,62 +1329,204 @@ public final class Ledger {
             return cleared;
         } catch (SQLException exception) {
             plugin.getLogger().severe("Could not clear flag for " + uuid + ": " + exception.getMessage());
-            return false;
+            return List.of();
         }
     }
 
     public void clearFlags() {
-        clearFlags(null);
+        clearAll(null, null);
     }
 
-    /** Clears every flag of every player, recording each in {@code flag_history}. Blocks on the database. */
     public void clearFlags(String clearedBy) {
+        clearAll(clearedBy, null);
+    }
+
+    /** {@link #clear} for every flagged player. Null when the database failed. */
+    public List<ClearedFlag> clearAll(String clearedBy, String note) {
         long now = Instant.now().getEpochSecond();
         try {
-            List<UUID> players = db.inTransaction(tx -> {
+            List<ClearedFlag> cleared = db.inTransaction(tx -> {
                 Connection connection = tx.connection();
-                List<UUID> locked = new ArrayList<>();
+                List<ClearedFlag> held = new ArrayList<>();
                 // the locked read decides who is cleared, so a flag raised meanwhile is either in it or kept
                 try (Statement lock = connection.createStatement();
-                     ResultSet rs = lock.executeQuery("SELECT uuid FROM flags" + tx.dialect().forUpdate())) {
+                     ResultSet rs = lock.executeQuery(FLAG_SELECT + tx.dialect().forUpdate())) {
                     while (rs.next()) {
                         try {
-                            UUID uuid = UUID.fromString(rs.getString(1));
-                            if (!locked.contains(uuid)) {
-                                locked.add(uuid);
-                            }
+                            NotedFlag flag = readFlag(rs);
+                            held.add(new ClearedFlag(flag.flag(), now, fit(clearedBy, 64),
+                                    fit(joined(flag.note(), note), 512)));
                         } catch (IllegalArgumentException ignored) {
-                            // deleted with the rest
+                            // a malformed row is deleted with the rest
                         }
                     }
                 }
-                try (PreparedStatement history = connection.prepareStatement(HISTORY_INSERT);
-                     Statement delete = connection.createStatement()) {
-                    history.setLong(1, now);
-                    history.setString(2, fit(clearedBy, 64));
-                    history.executeUpdate();
+                saveCleared(connection, held);
+                try (Statement delete = connection.createStatement()) {
                     delete.executeUpdate("DELETE FROM flags");
                 }
-                return locked;
+                return held;
             });
-            players.forEach(uuid -> noteCleared(uuid, now));
-            readClears().forEach(this::noteCleared); // flags another server cleared since the last refresh
+            cleared.forEach(flag -> noteCleared(flag.flag().player(), now));
             changeFlags(java.util.Map::clear);
+            try {
+                readClears().forEach(this::noteCleared); // flags another server cleared since the last refresh
+            } catch (SQLException exception) {
+                plugin.getLogger().warning("Could not read the latest flag clears: " + exception.getMessage());
+            }
+            return cleared;
         } catch (SQLException exception) {
             plugin.getLogger().severe("Could not clear flags: " + exception.getMessage());
+            return null;
         }
     }
 
-    private static final String HISTORY_INSERT = """
-            INSERT INTO flag_history (uuid, username, type, reason, raised_at, cleared_at, cleared_by)
-            SELECT uuid, username, type, reason, created_at, ?, ? FROM flags""";
+    private static void saveCleared(Connection connection, List<ClearedFlag> flags) throws SQLException {
+        try (PreparedStatement insert = connection.prepareStatement("""
+                INSERT INTO flag_history (uuid, username, type, reason, raised_at, cleared_at, cleared_by, note)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""")) {
+            for (ClearedFlag cleared : flags) {
+                insert.setString(1, cleared.flag().player().toString());
+                insert.setString(2, cleared.flag().playerName());
+                insert.setString(3, cleared.flag().type());
+                insert.setString(4, cleared.flag().reason());
+                insert.setLong(5, cleared.flag().timestamp());
+                insert.setLong(6, cleared.clearedAt());
+                insert.setString(7, cleared.clearedBy());
+                insert.setString(8, cleared.note());
+                insert.addBatch();
+            }
+            if (!flags.isEmpty()) {
+                insert.executeBatch();
+            }
+        }
+    }
+
+    private static String joined(String first, String second) {
+        if (second == null || second.isBlank()) {
+            return first;
+        }
+        return first == null || first.isBlank() ? second : first + "; " + second;
+    }
+
+    /** Puts a note on every open flag of a player, replacing the last one. False when there is no flag. Blocks. */
+    public boolean noteFlag(UUID uuid, String staff, String note) {
+        try (Connection connection = connection();
+             PreparedStatement update = connection.prepareStatement(
+                     "UPDATE flags SET note = ?, noted_by = ? WHERE uuid = ?")) {
+            update.setString(1, fit(note, 512));
+            update.setString(2, fit(staff, 64));
+            update.setString(3, uuid.toString());
+            return update.executeUpdate() > 0;
+        } catch (SQLException exception) {
+            plugin.getLogger().severe("Could not save a note for " + uuid + ": " + exception.getMessage());
+            return false;
+        }
+    }
+
+    /** Cleared flags of a player, or of everyone when {@code uuid} is null, newest first. Blocks. */
+    public List<ClearedFlag> clearedFlags(UUID uuid, int limit) {
+        List<ClearedFlag> out = new ArrayList<>();
+        try (Connection connection = connection();
+             PreparedStatement select = connection.prepareStatement("""
+                SELECT uuid, username, type, reason, raised_at, cleared_at, cleared_by, note FROM flag_history%s
+                ORDER BY cleared_at DESC, id DESC LIMIT ?""".formatted(uuid == null ? "" : " WHERE uuid = ?"))) {
+            int index = 1;
+            if (uuid != null) {
+                select.setString(index++, uuid.toString());
+            }
+            select.setInt(index, Math.max(1, limit));
+            try (ResultSet rs = select.executeQuery()) {
+                while (rs.next()) {
+                    out.add(new ClearedFlag(new Flag(UUID.fromString(rs.getString(1)), rs.getString(2),
+                            rs.getString(3), rs.getString(4), rs.getLong(5)), rs.getLong(6), rs.getString(7),
+                            rs.getString(8)));
+                }
+            }
+        } catch (SQLException exception) {
+            plugin.getLogger().severe("Could not load cleared flags: " + exception.getMessage());
+        }
+        return out;
+    }
+
+    /** Money movements per day, source and action, both days included. Null when it cannot be read. Blocks. */
+    public List<EconomyTotals.Day> economy(java.time.LocalDate from, java.time.LocalDate to) {
+        flushBeforeRead();
+        try (Connection connection = connection()) {
+            return EconomyTotals.read(connection, from, to);
+        } catch (SQLException exception) {
+            plugin.getLogger().warning("Could not read the economy totals: " + exception.getMessage());
+            return null;
+        }
+    }
+
+    /** Whether a server has already sent this day's digest; also true when that cannot be read. Blocks. */
+    public boolean digestSent(java.time.LocalDate day) {
+        try (Connection connection = connection();
+             PreparedStatement select = connection.prepareStatement("SELECT 1 FROM econguard_digest WHERE day = ?")) {
+            select.setString(1, day.toString());
+            try (ResultSet rs = select.executeQuery()) {
+                return rs.next();
+            }
+        } catch (SQLException exception) {
+            return true;
+        }
+    }
+
+    /** True for the one server that gets to send this day's digest. Blocks. */
+    public boolean claimDigest(java.time.LocalDate day) {
+        try {
+            return db.inTransaction(tx -> {
+                try (PreparedStatement insert = tx.connection().prepareStatement(
+                        tx.dialect().insertIgnore() + " INTO econguard_digest (day) VALUES (?)")) {
+                    insert.setString(1, day.toString());
+                    return insert.executeUpdate() > 0;
+                }
+            });
+        } catch (SQLException exception) {
+            plugin.getLogger().warning("Could not send the economy digest: " + exception.getMessage());
+            return false;
+        }
+    }
+
+    /** What one player was paid by another. */
+    public record Payer(UUID uuid, String name, long count, double amount) {
+    }
+
+    /** Who paid a player the most money since an epoch second, largest first. Blocks. */
+    public List<Payer> payers(UUID receiver, long since, int limit) {
+        flushBeforeRead();
+        List<Payer> out = new ArrayList<>();
+        try (Connection connection = connection();
+             PreparedStatement select = connection.prepareStatement("""
+                SELECT counterparty, MAX(counterparty_name), COUNT(*), SUM(amount) FROM ledger
+                WHERE uuid = ? AND created_at >= ? AND incoming = 1 AND kind = 'money' AND counterparty IS NOT NULL
+                GROUP BY counterparty ORDER BY SUM(amount) DESC LIMIT ?""")) {
+            select.setString(1, receiver.toString());
+            select.setLong(2, since);
+            select.setInt(3, Math.max(1, limit));
+            try (ResultSet rs = select.executeQuery()) {
+                while (rs.next()) {
+                    out.add(new Payer(UUID.fromString(rs.getString(1)), rs.getString(2), rs.getLong(3), rs.getDouble(4)));
+                }
+            }
+        } catch (SQLException exception) {
+            plugin.getLogger().severe("Could not read who paid " + receiver + ": " + exception.getMessage());
+        }
+        return out;
+    }
 
     /**
      * Prunes old ledger rows beyond the per-player cap. The first pass covers every player; later passes
      * only players with rows since the previous pass, since nobody else can have gone over the cap.
      */
     public int prune(int maxPerPlayer) {
-        if (maxPerPlayer <= 0) {
+        return prune(maxPerPlayer, 0);
+    }
+
+    /** {@link #prune(int)}, and with {@code retentionDays} above 0 also every row older than that. */
+    public int prune(int maxPerPlayer, int retentionDays) {
+        if (dataSource == null) {
             return 0;
         }
         // servers sharing the database take turns: the holder keeps the daily job until it stops
@@ -1274,6 +1540,45 @@ public final class Ledger {
             return 0;
         }
         flushBeforeRead();
+        int expired = 0;
+        try {
+            try (Connection connection = connection()) {
+                EconomyTotals.prune(connection, java.time.LocalDate.now());
+            }
+            if (retentionDays > 0) {
+                expired = pruneOlder(Instant.now().getEpochSecond() - retentionDays * 86_400L);
+            }
+        } catch (SQLException exception) {
+            plugin.getLogger().warning("Could not prune old ledger rows: " + exception.getMessage());
+        }
+        return maxPerPlayer <= 0 ? expired : expired + prunePerPlayer(maxPerPlayer);
+    }
+
+    // a flagged player's rows stay, whatever their age, until the flag is cleared
+    private int pruneOlder(long before) throws SQLException {
+        int removed = 0;
+        while (true) {
+            List<Long> doomed = new ArrayList<>();
+            try (Connection connection = connection();
+                 PreparedStatement select = connection.prepareStatement("SELECT id FROM ledger WHERE created_at < ?"
+                         + " AND uuid NOT IN (SELECT uuid FROM flags) LIMIT " + PRUNE_CHUNK)) {
+                select.setLong(1, before);
+                try (ResultSet rs = select.executeQuery()) {
+                    while (rs.next()) {
+                        doomed.add(rs.getLong(1));
+                    }
+                }
+            }
+            if (!doomed.isEmpty()) {
+                removed += delete(doomed);
+            }
+            if (doomed.size() < PRUNE_CHUNK) {
+                return removed;
+            }
+        }
+    }
+
+    private int prunePerPlayer(int maxPerPlayer) {
         // rows carry the time they were recorded, which a retried flush can insert a little later
         long passStart = Instant.now().getEpochSecond() - PRUNE_OVERLAP_SECONDS;
         String select = prunedSince == 0
@@ -1356,17 +1661,22 @@ public final class Ledger {
             if (doomed.isEmpty()) {
                 return removed;
             }
-            String delete = "DELETE FROM ledger WHERE id IN (" + String.join(",", java.util.Collections.nCopies(doomed.size(), "?")) + ")";
-            try (Connection connection = connection();
-                 PreparedStatement statement = connection.prepareStatement(delete)) {
-                for (int i = 0; i < doomed.size(); i++) {
-                    statement.setLong(i + 1, doomed.get(i));
-                }
-                removed += statement.executeUpdate();
-            }
+            removed += delete(doomed);
             if (doomed.size() < PRUNE_CHUNK) {
                 return removed;
             }
+        }
+    }
+
+    private int delete(List<Long> ids) throws SQLException {
+        String delete = "DELETE FROM ledger WHERE id IN ("
+                + String.join(",", java.util.Collections.nCopies(ids.size(), "?")) + ")";
+        try (Connection connection = connection();
+             PreparedStatement statement = connection.prepareStatement(delete)) {
+            for (int i = 0; i < ids.size(); i++) {
+                statement.setLong(i + 1, ids.get(i));
+            }
+            return statement.executeUpdate();
         }
     }
 

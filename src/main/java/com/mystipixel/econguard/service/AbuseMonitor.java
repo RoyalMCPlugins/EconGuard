@@ -1,5 +1,6 @@
 package com.mystipixel.econguard.service;
 
+import com.mystipixel.econguard.api.EconGuardFlagEvent;
 import com.mystipixel.econguard.api.Flag;
 import com.mystipixel.econguard.api.MoneyEvent;
 import com.mystipixel.econguard.data.Ledger;
@@ -79,6 +80,8 @@ public final class AbuseMonitor {
     private final Map<UUID, Long> sessions = new ConcurrentHashMap<>();
     // "payer>receiver:source" of large transfers announced for one side only; main thread only
     private final Map<String, LargeAlert> largeAlerts = new java.util.HashMap<>();
+    // when each player's last large-transaction alert went out, with a cooldown set; main thread only
+    private final Map<UUID, Long> lastLargeAlert = new java.util.HashMap<>();
     // payees whose age is being read, with the checks that wait for it; main thread only
     private final Map<UUID, List<Runnable>> waitingForAge = new java.util.HashMap<>();
     private static final int MAX_WAITING_PER_PLAYER = 256;
@@ -135,8 +138,10 @@ public final class AbuseMonitor {
         long now = clock.instant().getEpochSecond();
         String symbol = plugin.getConfig().getString("currency-symbol", "$");
 
-        double largeThreshold = plugin.getConfig().getDouble("detection.large-transaction", 100_000_000.0);
-        if (largeThreshold > 0 && event.amount() >= largeThreshold && !otherSideAnnounced(event, now)) {
+        double largeThreshold = largeThreshold(event.source());
+        if (largeThreshold > 0 && event.amount() >= largeThreshold && !otherSideAnnounced(event, now)
+                && !coolingDown(event.player(), now)) {
+            rememberSide(event, now);
             String party = event.hasCounterparty()
                     ? messages.get("alerts.large-transaction-party", "counterparty", shown(event.counterpartyName())) : "";
             alerter.alert(messages.get("alerts.large-transaction", "player", shown(event.playerName()),
@@ -152,22 +157,57 @@ public final class AbuseMonitor {
         withAge(event.player(), () -> incomingChecks(event, now, symbol, isYoung(knownAge(event.player()))));
     }
 
+    // a source's own threshold when the config names one, so a busy bazaar can sit higher than /pay
+    private double largeThreshold(String source) {
+        var sources = plugin.getConfig().getConfigurationSection("detection.large-transaction-sources");
+        if (sources != null && source != null) {
+            for (String key : sources.getKeys(false)) {
+                if (key.equalsIgnoreCase(source)) {
+                    return sources.getDouble(key);
+                }
+            }
+        }
+        return plugin.getConfig().getDouble("detection.large-transaction", 100_000_000.0);
+    }
+
+    private boolean coolingDown(UUID player, long now) {
+        long seconds = plugin.getConfig().getLong("detection.large-transaction-cooldown-seconds", 0L);
+        if (seconds <= 0) {
+            return false;
+        }
+        Long last = lastLargeAlert.get(player);
+        if (last != null && now - last < seconds) {
+            return true;
+        }
+        lastLargeAlert.put(player, now);
+        return false;
+    }
+
     // Both players of a large payment are reported, and one alert naming both is enough. What the receiver
     // counts is never more than the payer paid (a sale fee, or the worth of what was sold, comes off).
     private boolean otherSideAnnounced(MoneyEvent event, long now) {
         if (!event.hasCounterparty()) {
             return false;
         }
-        String key = (event.incoming() ? event.counterparty() + ">" + event.player()
-                : event.player() + ">" + event.counterparty()) + ":" + event.source();
+        String key = transferKey(event);
         LargeAlert other = largeAlerts.get(key);
         if (other != null && other.incoming() != event.incoming() && now - other.time() <= SAME_TRANSFER_SECONDS
                 && (event.incoming() ? event.amount() <= other.amount() : event.amount() >= other.amount())) {
             largeAlerts.remove(key);
             return true;
         }
-        largeAlerts.put(key, new LargeAlert(now, event.amount(), event.incoming()));
         return false;
+    }
+
+    private void rememberSide(MoneyEvent event, long now) {
+        if (event.hasCounterparty()) {
+            largeAlerts.put(transferKey(event), new LargeAlert(now, event.amount(), event.incoming()));
+        }
+    }
+
+    private static String transferKey(MoneyEvent event) {
+        return (event.incoming() ? event.counterparty() + ">" + event.player()
+                : event.player() + ">" + event.counterparty()) + ":" + event.source();
     }
 
     // A player's own money coming back (an outbid auction): nobody paid them, so it is no gain.
@@ -227,7 +267,7 @@ public final class AbuseMonitor {
         if (!(gain > 0)) {
             return;
         }
-        double large = plugin.getConfig().getDouble("detection.large-transaction", 100_000_000.0);
+        double large = largeThreshold(source);
         double youngLimit = plugin.getConfig().getDouble("detection.young-incoming-transfer", 50_000_000.0);
         Runnable alert = () -> alerter.alert(messages.get("alerts.unpriced-payment", "player", shown(receiverName),
                 "amount", Text.money(gain, plugin.getConfig().getString("currency-symbol", "$")),
@@ -354,6 +394,8 @@ public final class AbuseMonitor {
         long pairSeconds = Math.max(1L, plugin.getConfig().getLong("detection.counterparty.window-minutes", 60L)) * 60L;
         pruneStale(velocityWindows, now, velocitySeconds);
         pruneStale(pairWindows, now, pairSeconds);
+        long cooldown = plugin.getConfig().getLong("detection.large-transaction-cooldown-seconds", 0L);
+        lastLargeAlert.values().removeIf(last -> now - last >= cooldown);
         largeAlerts.values().removeIf(alert -> now - alert.time() > SAME_TRANSFER_SECONDS);
     }
 
@@ -554,9 +596,13 @@ public final class AbuseMonitor {
                     return;
                 }
                 // a flag another server sharing the database already raised was announced there
-                if (ledger.saveFlag(new Flag(uuid, storedName, type, storedReason, now), clearedBefore) == Ledger.FlagSave.CREATED) {
-                    plugin.getServer().getScheduler().runTask(plugin, () -> alerter.alert(
-                            messages.get("alerts.flagged", "player", shown(name), "reason", shownReason)));
+                Flag flag = new Flag(uuid, storedName, type, storedReason, now);
+                if (ledger.saveFlag(flag, clearedBefore) == Ledger.FlagSave.CREATED) {
+                    plugin.getServer().getScheduler().runTask(plugin, () -> {
+                        alerter.alert(messages.get("alerts.flagged", "player", shown(name), "reason", shownReason));
+                        plugin.getServer().getPluginManager().callEvent(new EconGuardFlagEvent(
+                                EconGuardFlagEvent.Change.RAISED, flag, null, null));
+                    });
                 }
             } finally {
                 pendingFlags.remove(key);
