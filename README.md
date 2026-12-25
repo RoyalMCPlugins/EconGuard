@@ -20,6 +20,7 @@ plugin can feed it.
 - [Commands & permissions](#commands--permissions)
 - [Configuration](#configuration)
 - [The detection signals](#the-detection-signals)
+- [Linked accounts](#linked-accounts)
 - [Tuning](#tuning)
 - [Developer API](#developer-api)
 - [Storage](#storage)
@@ -88,6 +89,7 @@ Base command `/econguard`, aliases **`/eg`**, `/econ`.
 | `/eg history <player> [limit] [filters]` | That player's unified money history across every source, with the items they traded. Filters in any order: `page:2 source:bank since:7d min:1000 with:Player` |
 | `/eg pair <player> <player> [limit]` | What two players sent each other: money totals, then recent payments and item trades |
 | `/eg who-paid <player> [days]` | Who paid that player, largest total first (7 days unless you say) |
+| `/eg alts <player>` | Accounts that share a connection with that player (needs `linked-accounts`) |
 | `/eg economy [days]` | What the server paid out and took out, and the net change (7 days unless you say) |
 | `/eg stats` | Ledger size, flag count, detection status |
 | `/eg reload` | Reload `config.yml` and `messages.yml` (changes to `storage` need a restart) |
@@ -95,6 +97,7 @@ Base command `/econguard`, aliases **`/eg`**, `/econ`.
 | Node | Default | |
 |---|---|---|
 | `econguard.admin` | `op` | The commands above |
+| `econguard.alts` | `op` | `/eg alts`, together with `econguard.admin` |
 | `econguard.alerts` | `op` | Receive alerts and flag notices in chat |
 
 ---
@@ -191,6 +194,23 @@ Alerts go to the console, to online `econguard.alerts` holders, and to the Disco
 the permission are told when they join how many players wait for review; those confirmed as abuse are not counted.
 How cleared flags ended is kept: `/eg flags cleared` shows it for each, and `/eg stats` counts real abuse against
 false alarms.
+
+## Linked accounts
+
+`linked-accounts.enabled` (off by default) remembers which accounts join from the same connection. `/eg alts <player>`
+shows them, and other plugins can ask, such as RoyalMayors to count one ballot per person.
+
+- **What is stored:** for each account and connection, the account's id and name, the time it was last there, and a
+  keyed hash of the address (HMAC-SHA-256, with the key in `plugins/EconGuard/address-key.txt`). The address itself is
+  never stored. IPv6 counts by its /64.
+- **How long:** a record is deleted `days` (30) after the account was last on that connection, also after you turn the
+  option off.
+- **What it cannot tell:** brothers, sisters and flatmates share a connection and look the same as one person with two
+  accounts. Somebody who always joins from different addresses is not linked at all. So it raises no flags by itself.
+- A connection with more than `max-accounts-per-address` accounts (a school, a shared network) links nobody, and
+  neither do local addresses, which every player has behind a proxy that does not forward them.
+- Servers sharing one database need the same `address-key.txt`: copy it from the first server. A server with another
+  one stores nothing and says so in the console.
 
 ## The economy report
 
@@ -317,6 +337,7 @@ public interface EconGuardAPI {
     boolean clearFlag(UUID player, String clearedBy, String note);
     void clearFlags();
     List<MoneyEvent> getHistory(UUID player, int limit);
+    CompletableFuture<Set<UUID>> linkedAccounts(UUID player);  // empty unless linked-accounts is on
 }
 
 public record Flag(UUID player, String playerName, String type, String reason, long timestamp) {}

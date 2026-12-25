@@ -23,9 +23,19 @@ help:
   - "&7/econguard history <player> [limit] [filters]"
   - "&7/econguard pair <player> <player> [limit]"
   - "&7/econguard who-paid <player> [days]"
+  - "&7/econguard alts <player>"
   - "&7/econguard economy [days]"
   - "&7/econguard stats"
   - "&7/econguard reload"
+
+# /econguard alts, with linked-accounts on in config.yml.
+alts:
+  usage: "&cUsage: /econguard alts <player>"
+  disabled: "&eLinked accounts are off. Turn on linked-accounts in config.yml to use this."
+  failed: "&cThe linked accounts could not be read; see the console."
+  empty: "&eNo other accounts share a connection with %player%."
+  header: "&eAccounts on the same connection as %player% in the last %days% days (%count%), family members included:"
+  line: "&7- &f%account% &8(last seen %time%)"
 
 flags:
   cleared-one: "&aCleared flag for %player%."

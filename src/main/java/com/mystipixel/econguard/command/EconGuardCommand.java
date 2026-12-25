@@ -5,6 +5,7 @@ import com.mystipixel.econguard.api.Flag;
 import com.mystipixel.econguard.api.MoneyEvent;
 import com.mystipixel.econguard.data.FlagState;
 import com.mystipixel.econguard.data.Ledger;
+import com.mystipixel.econguard.data.LinkedAccounts;
 import com.mystipixel.econguard.message.MessageManager;
 import com.mystipixel.econguard.service.EconGuardService;
 import com.mystipixel.econguard.service.EconomyDigest;
@@ -66,6 +67,13 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
             case "pair" -> query(sender, () -> pair(sender, args));
             case "who-paid" -> query(sender, () -> whoPaid(sender, args));
             case "economy" -> query(sender, () -> economy(sender, args));
+            case "alts" -> {
+                if (sender.hasPermission("econguard.alts")) {
+                    query(sender, () -> alts(sender, args));
+                } else {
+                    messages.send(sender, "no-permission");
+                }
+            }
             case "stats" -> query(sender, () -> stats(sender));
             case "reload" -> plugin.reload(sender);
             default -> usage(sender);
@@ -500,6 +508,43 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
                 "count", String.valueOf((long) total[0]));
     }
 
+    // /econguard alts <player>
+    private void alts(CommandSender sender, String[] args) {
+        if (args.length < 2) {
+            messages.send(sender, "alts.usage");
+            return;
+        }
+        if (!service.linked().enabled()) {
+            messages.send(sender, "alts.disabled");
+            return;
+        }
+        String player = Text.literal(args[1]);
+        Target target = target(args[1]);
+        List<LinkedAccounts.Linked> accounts;
+        try {
+            accounts = service.linked().of(target.uuid());
+        } catch (java.sql.SQLException exception) {
+            plugin.getLogger().warning("Could not read linked accounts: " + exception.getMessage());
+            messages.send(sender, "alts.failed");
+            return;
+        }
+        if (accounts.isEmpty()) {
+            if (target.unknown()) {
+                messages.send(sender, "unknown-player", "player", player);
+            } else {
+                messages.send(sender, "alts.empty", "player", player);
+            }
+            return;
+        }
+        messages.send(sender, "alts.header", "player", player, "count", String.valueOf(accounts.size()),
+                "days", String.valueOf(service.linked().days()));
+        for (LinkedAccounts.Linked account : accounts) {
+            messages.send(sender, "alts.line",
+                    "account", Text.literal(account.name() == null ? account.uuid().toString() : account.name()),
+                    "time", TIME.format(Instant.ofEpochSecond(account.lastSeen())));
+        }
+    }
+
     private void stats(CommandSender sender) {
         List<Flag> flags = service.getFlags();
         long ledgerRows = service.ledgerCount();
@@ -534,7 +579,7 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
             return Collections.emptyList();
         }
         if (args.length == 1) {
-            return filter(Arrays.asList("flags", "history", "pair", "who-paid", "economy", "stats", "reload"), args[0]);
+            return filter(Arrays.asList("flags", "history", "pair", "who-paid", "alts", "economy", "stats", "reload"), args[0]);
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("flags")) {
             return filter(Arrays.asList("mark", "clear", "note", "cleared", "open", "reviewing", "abuse"), args[1]);
@@ -545,7 +590,8 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
         if (args.length > 2 && args[0].equalsIgnoreCase("history")) {
             return filter(HistoryQuery.KEYS, args[args.length - 1]);
         }
-        boolean nameSlot = (args.length == 2 && (args[0].equalsIgnoreCase("history") || args[0].equalsIgnoreCase("who-paid")))
+        boolean nameSlot = (args.length == 2 && (args[0].equalsIgnoreCase("history") || args[0].equalsIgnoreCase("who-paid")
+                || args[0].equalsIgnoreCase("alts")))
                 || (args.length == 3 && args[0].equalsIgnoreCase("flags"))
                 || ((args.length == 2 || args.length == 3) && args[0].equalsIgnoreCase("pair"));
         if (nameSlot) {

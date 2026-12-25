@@ -8,6 +8,7 @@ import com.mystipixel.econguard.service.AbuseMonitor;
 import com.mystipixel.econguard.service.DiscordWebhook;
 import com.mystipixel.econguard.service.EconGuardService;
 import com.mystipixel.econguard.service.EconomyDigest;
+import com.mystipixel.econguard.data.LinkedAccounts;
 import com.mystipixel.econguard.data.Ledger;
 import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcommon.config.ConfigFile;
@@ -45,6 +46,7 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
     private Ledger ledger;
     private AbuseMonitor monitor;
     private EconGuardService service;
+    private LinkedAccounts linked;
     private MessageManager messages;
 
     @Override
@@ -73,7 +75,8 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
         this.flagWebhook = new DiscordWebhook("flags", () -> orAlerts("discord-flag-webhook"), getLogger());
         Alerter alerter = new Alerter(this, webhook, flagWebhook);
         this.monitor = new AbuseMonitor(this, ledger, alerter, messages);
-        this.service = new EconGuardService(this, ledger, monitor,
+        this.linked = new LinkedAccounts(this, ledger, Clock.systemUTC());
+        this.service = new EconGuardService(this, ledger, monitor, linked,
                 new com.mystipixel.econguard.service.ItemPrices(this));
 
         this.digestWebhook = new DiscordWebhook("the economy report", () -> orAlerts("economy.digest-webhook"), getLogger());
@@ -97,7 +100,10 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
         }
 
         getServer().getPluginManager().registerEvents(this, this);
-        getServer().getOnlinePlayers().forEach(monitor::joined);
+        getServer().getOnlinePlayers().forEach(player -> {
+            monitor.joined(player);
+            noteAddress(player);
+        });
         reportPayments();
         pruneLedger();
         getServer().getScheduler().runTaskTimerAsynchronously(this, digest::sendIfDue, 20L * 60L, 20L * 60L * 5L);
@@ -145,6 +151,7 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
         boolean ok = ConfigFile.reloadAll(sender, config, messages.file());
         new com.mystipixel.econguard.config.ConfigValidator(this).validate();
         if (ok) {
+            linked.reload();
             messages.send(sender, "reloaded");
         }
         if (!storage().equals(storageAtStart)) {
@@ -192,7 +199,19 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
     public void onPlayerQuit(PlayerQuitEvent event) {
         if (monitor != null) {
             monitor.left(event.getPlayer());
+            noteAddress(event.getPlayer());
         }
+    }
+
+    // with linked-accounts on: which accounts share a connection
+    private void noteAddress(org.bukkit.entity.Player player) {
+        if (!linked.enabled() || player.getAddress() == null) {
+            return;
+        }
+        java.net.InetAddress address = player.getAddress().getAddress();
+        java.util.UUID uuid = player.getUniqueId();
+        String name = player.getName();
+        getServer().getScheduler().runTaskAsynchronously(this, () -> linked.seen(uuid, name, address));
     }
 
     // staff joining after a flag was raised would otherwise miss it; delayed to land after the join noise
@@ -203,6 +222,7 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
         }
         var player = event.getPlayer();
         monitor.joined(player);
+        noteAddress(player);
         if (!getConfig().getBoolean("notify-staff", true)) {
             return;
         }
@@ -254,6 +274,7 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
             if (removed > 0) {
                 getLogger().info("Pruned " + removed + " old ledger rows.");
             }
+            linked.prune();
         }, 1L, 20L * 60L * 60L * 24L);
     }
     // owners opt out globally in plugins/bStats/config.yml

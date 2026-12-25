@@ -149,6 +149,16 @@ public final class EconGuard {
     }
 
     /**
+     * Reflection-friendly {@link EconGuardAPI#linkedAccounts}: other accounts seen on the same connection.
+     * An empty set when the service is unavailable or the option is off. Never blocks. Look it up with
+     * {@code getMethod("linkedAccounts", UUID.class)}; missing on an EconGuard that predates it.
+     */
+    public static java.util.concurrent.CompletableFuture<java.util.Set<UUID>> linkedAccounts(UUID player) {
+        return get().map(api -> api.linkedAccounts(player))
+                .orElseGet(() -> java.util.concurrent.CompletableFuture.completedFuture(java.util.Set.of()));
+    }
+
+    /**
      * Reflection-friendly pre-trade veto: false means refuse this player's trades (flagged and
      * {@code enforcement.block-flagged-trades} on). True when the service is unavailable. O(1), safe on every trade.
      */

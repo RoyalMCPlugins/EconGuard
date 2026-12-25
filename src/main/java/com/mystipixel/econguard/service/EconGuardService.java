@@ -22,17 +22,21 @@ public final class EconGuardService implements EconGuardAPI {
     private final JavaPlugin plugin;
     private final Ledger ledger;
     private final AbuseMonitor monitor;
+    private final com.mystipixel.econguard.data.LinkedAccounts linked;
     private final ItemValuer prices;
 
     public EconGuardService(JavaPlugin plugin, Ledger ledger, AbuseMonitor monitor) {
-        this(plugin, ledger, monitor, null);
+        this(plugin, ledger, monitor, new com.mystipixel.econguard.data.LinkedAccounts(
+                plugin, ledger, java.time.Clock.systemUTC()), null);
     }
 
     /** @param prices what puts a value on traded items, or null to record them without one */
-    public EconGuardService(JavaPlugin plugin, Ledger ledger, AbuseMonitor monitor, ItemValuer prices) {
+    public EconGuardService(JavaPlugin plugin, Ledger ledger, AbuseMonitor monitor,
+                            com.mystipixel.econguard.data.LinkedAccounts linked, ItemValuer prices) {
         this.plugin = plugin;
         this.ledger = ledger;
         this.monitor = monitor;
+        this.linked = linked;
         this.prices = prices;
     }
 
@@ -424,6 +428,26 @@ public final class EconGuardService implements EconGuardAPI {
     @Override
     public boolean isYoung(UUID player) {
         return monitor.isYoung(player);
+    }
+
+    public com.mystipixel.econguard.data.LinkedAccounts linked() {
+        return linked;
+    }
+
+    @Override
+    public java.util.concurrent.CompletableFuture<java.util.Set<UUID>> linkedAccounts(UUID player) {
+        if (player == null || !linked.enabled()) {
+            return java.util.concurrent.CompletableFuture.completedFuture(java.util.Set.of());
+        }
+        return java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+            try {
+                return linked.of(player).stream().map(com.mystipixel.econguard.data.LinkedAccounts.Linked::uuid)
+                        .collect(java.util.stream.Collectors.toUnmodifiableSet());
+            } catch (java.sql.SQLException exception) {
+                plugin.getLogger().warning("Could not read linked accounts: " + exception.getMessage());
+                return java.util.Set.of();
+            }
+        });
     }
 
     @Override

@@ -70,6 +70,17 @@ young-account:
   max-age-days: 3          # account first joined within this many days counts as young
   max-playtime-hours: 10   # OR online playtime below this many hours counts as young
 
+# Remembers which accounts join from the same connection, for /econguard alts and for plugins that ask (such as
+# RoyalMayors for its elections). Off by default. An address is never stored, only a keyed hash of it with
+# the account and the time; the key is in address-key.txt. Servers sharing a database need the same file.
+# People in one home share a connection, so this shows who may belong together, never who cheats.
+linked-accounts:
+  enabled: false
+  # Delete a record this many days after the account was last on that connection.
+  days: 30
+  # A connection with more accounts than this is a school or shared network and links nobody.
+  max-accounts-per-address: 10
+
 # Enforcement. Detection only ever raises flags; this decides what a flag DOES.
 enforcement:
   # true: plugins that check EconGuard before a trade (RoyalBazaar, RoyalTrade) refuse trades from

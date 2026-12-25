@@ -42,7 +42,7 @@ public final class Ledger {
 
     public enum Type { SQLITE, MYSQL }
 
-    static final int SCHEMA_VERSION = 7;
+    static final int SCHEMA_VERSION = 8;
 
     /** What a ledger row measures: money that moved, or items that changed hands. */
     public static final String MONEY = "money";
@@ -179,6 +179,7 @@ public final class Ledger {
             addColumn(connection, "econguard_flag_history", "outcome", "VARCHAR(16)");
             addColumn(connection, "econguard_flag_history", "outcome_by", "VARCHAR(64)");
             EconomyTotals.createTables(connection, mysql());
+            LinkedAccounts.createTables(connection, mysql());
             addTimeIndex(connection);
         });
         if (before < SCHEMA_VERSION) {
@@ -1970,7 +1971,14 @@ public final class Ledger {
     }
 
     // reads can still arrive from another plugin or an async task while the plugin stops
-    private Connection connection() throws SQLException {
+    TxRunner tx() throws SQLException {
+        if (dataSource == null) {
+            throw new SQLException("the database is closed");
+        }
+        return db;
+    }
+
+    Connection connection() throws SQLException {
         DataSource source = dataSource;
         if (source == null) {
             throw new SQLException("the ledger is closed");
