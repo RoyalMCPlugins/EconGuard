@@ -409,7 +409,8 @@ Point every server at the same MySQL/MariaDB database and they share one ledger 
 - **Upgrade one server first** when an old MySQL ledger is still latin1: its one-time conversion to
   utf8mb4 copies the table, and other servers give up waiting for it after two minutes.
 - **Give each server its own `server-id`**, or leave it empty and each server keeps a generated one in
-  `server-id.txt`. Copying that file to another server makes them look like one server.
+  `server-id.txt`. Copying that file to another server makes them look like one server; two running servers
+  with the same id are reported in the log.
 - **Keep the servers' clocks in sync** (NTP). Ledger times come from the server that recorded them.
 
 ## Building

@@ -3,6 +3,7 @@ package com.mystipixel.econguard.data;
 import com.mystipixel.econguard.api.Flag;
 import com.mystipixel.econguard.api.MoneyEvent;
 import com.mystipixel.econguard.api.Sources;
+import com.mystipixel.royalcommon.storage.DuplicateServerCheck;
 import com.mystipixel.royalcommon.storage.Database;
 import com.mystipixel.royalcommon.storage.DatabaseSettings;
 import com.mystipixel.royalcommon.storage.Lease;
@@ -107,6 +108,7 @@ public final class Ledger {
     private volatile DataSource dataSource;
     private TxRunner db;
     private Lease lease;
+    private DuplicateServerCheck duplicates;    // null on SQLite
     private String serverId;
     // epoch second the last prune pass covered from; 0 until the first (full) pass
     private volatile long prunedSince;
@@ -138,6 +140,8 @@ public final class Ledger {
             lease.createTable();
             loadFlagCache();
             if (mysql()) {
+                duplicates = new DuplicateServerCheck(db, "econguard", serverId, plugin.getLogger());
+                duplicates.createTable();
                 plugin.getLogger().info("Sharing the ledger as server " + serverId + ".");
                 File local = new File(plugin.getDataFolder(), storage == null ? "econguard.db"
                         : storage.getString("sqlite-file", "econguard.db"));
@@ -1236,6 +1240,22 @@ public final class Ledger {
     private void pruneClears() {
         long since = Instant.now().getEpochSecond() - CLEARS_LOOKBACK_SECONDS;
         clearedAt.values().removeIf(time -> time < since);
+    }
+
+    /** Reports another running server with this server's id, as a copied server folder has. Not the main thread. */
+    public void checkServerId() {
+        if (duplicates == null || dataSource == null) {
+            return;
+        }
+        try {
+            duplicates.beat();
+        } catch (SQLException exception) {
+            if (dataSource == null) {
+                return;     // closed meanwhile, the server is stopping
+            }
+            plugin.getLogger().warning("Could not check for a second server with this server's id: "
+                    + exception.getMessage());
+        }
     }
 
     /**

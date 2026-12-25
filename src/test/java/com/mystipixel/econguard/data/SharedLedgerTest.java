@@ -9,6 +9,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.util.logging.LogRecord;
+import java.util.logging.Handler;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -771,6 +773,46 @@ class SharedLedgerTest {
             return ledger;
         } catch (java.io.IOException e) {
             throw new RuntimeException(e);
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "EG_TEST_MYSQL_PORT", matches = "\\d+")
+    void aSecondServerWithTheSameIdIsReported() throws Exception {
+        String database = freshDatabase();
+        List<String> reports = Collections.synchronizedList(new ArrayList<>());
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord entry) {
+                if (entry.getMessage().contains("same server id")) {
+                    reports.add(entry.getMessage());
+                }
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        Logger logger = Logger.getLogger("econguard-test-copied");
+        logger.addHandler(handler);
+        try {
+            Ledger first = mysql("copied", database);
+            first.checkServerId();
+            Ledger other = mysql("other", database);
+            other.checkServerId();
+            first.checkServerId();
+            assertTrue(reports.isEmpty());
+
+            Ledger copy = mysql("copied", database);
+            copy.checkServerId();
+            first.checkServerId();
+            assertEquals(1, reports.size(), reports.toString());
+        } finally {
+            logger.removeHandler(handler);
         }
     }
 

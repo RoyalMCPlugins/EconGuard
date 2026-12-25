@@ -90,6 +90,7 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
             // flags raised or cleared on other servers sharing the database reach this server's trade checks
             long refreshTicks = Math.max(1L, getConfig().getLong("storage.refresh-seconds", 5L)) * 20L;
             getServer().getScheduler().runTaskTimerAsynchronously(this, ledger::refreshFlags, refreshTicks, refreshTicks);
+            getServer().getScheduler().runTaskTimerAsynchronously(this, ledger::checkServerId, 20L, 20L * 30L);
         }
 
         PluginCommand command = getCommand("econguard");
