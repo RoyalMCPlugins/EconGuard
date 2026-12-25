@@ -80,7 +80,7 @@ class LedgerOutageTest {
         assertEquals(0, ledger.queued());
         assertFalse(Files.exists(file));
         try (Connection c = raw(); Statement st = c.createStatement();
-             java.sql.ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM ledger")) {
+             java.sql.ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM econguard_ledger")) {
             rs.next();
             assertEquals(Ledger.MAX_QUEUED + 5000, rs.getInt(1));
         }
@@ -114,7 +114,7 @@ class LedgerOutageTest {
     void aRowTheDatabaseRefusesIsStillDroppedAfterThreeTries() throws Exception {
         Ledger ledger = open();
         try (Connection c = raw(); Statement st = c.createStatement()) {
-            st.executeUpdate("CREATE TRIGGER refuse_bad BEFORE INSERT ON ledger WHEN NEW.action = 'bad'"
+            st.executeUpdate("CREATE TRIGGER refuse_bad BEFORE INSERT ON econguard_ledger WHEN NEW.action = 'bad'"
                     + " BEGIN SELECT RAISE(ABORT, 'refused'); END");
         }
         ledger.record(MoneyEvent.builder(player, "p").source("bank").action("bad").amount(1).build());
@@ -182,13 +182,13 @@ class LedgerOutageTest {
 
     private void takeDown() throws Exception {
         try (Connection c = raw(); Statement st = c.createStatement()) {
-            st.executeUpdate("ALTER TABLE ledger RENAME TO ledger_away");
+            st.executeUpdate("ALTER TABLE econguard_ledger RENAME TO ledger_away");
         }
     }
 
     private void bringBack() throws Exception {
         try (Connection c = raw(); Statement st = c.createStatement()) {
-            st.executeUpdate("ALTER TABLE ledger_away RENAME TO ledger");
+            st.executeUpdate("ALTER TABLE ledger_away RENAME TO econguard_ledger");
         }
     }
 

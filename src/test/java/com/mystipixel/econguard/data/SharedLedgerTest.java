@@ -254,7 +254,7 @@ class SharedLedgerTest {
         Ledger a = sqlite("a");
         try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("econguard.db"));
              Statement st = c.createStatement()) {
-            st.execute("CREATE TRIGGER reject_bad BEFORE INSERT ON ledger WHEN NEW.note = 'bad'"
+            st.execute("CREATE TRIGGER reject_bad BEFORE INSERT ON econguard_ledger WHEN NEW.note = 'bad'"
                     + " BEGIN SELECT RAISE(ABORT, 'bad row'); END");
         }
         a.record(payment(1, payer));
@@ -312,7 +312,7 @@ class SharedLedgerTest {
         opened.remove(old);
         Path file = dir.resolve("econguard.db");
         try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + file); Statement st = c.createStatement()) {
-            st.executeUpdate("ALTER TABLE ledger DROP COLUMN kind");
+            st.executeUpdate("ALTER TABLE econguard_ledger DROP COLUMN kind");
             try (ResultSet tables = c.getMetaData().getTables(null, null, "%", null)) {
                 List<String> names = new ArrayList<>();
                 while (tables.next()) {
@@ -324,7 +324,7 @@ class SharedLedgerTest {
             }
             Ledger.addKindColumn(c);
             Ledger.addKindColumn(c); // a second run after a half-finished upgrade changes nothing
-            st.executeUpdate("ALTER TABLE ledger DROP COLUMN kind");
+            st.executeUpdate("ALTER TABLE econguard_ledger DROP COLUMN kind");
         }
 
         Ledger upgraded = sqlite("a");
@@ -332,6 +332,90 @@ class SharedLedgerTest {
         assertEquals(1, rows.size());
         assertFalse(rows.get(0).items(), "rows from before the upgrade are money");
         assertEquals(12.0, rows.get(0).event().amount(), 0.001);
+    }
+
+    // a version 5 database: the main tables without the econguard_ prefix
+    private static void giveOldNames(Connection c) throws Exception {
+        try (Statement st = c.createStatement()) {
+            for (String table : List.of("ledger", "flags", "flag_history")) {
+                st.executeUpdate("ALTER TABLE econguard_" + table + " RENAME TO " + table);
+            }
+            st.executeUpdate("UPDATE econguard_schema_version SET version = 5");
+        }
+    }
+
+    private void fillForUpgrade(Ledger old) {
+        old.record(payment(12, payer));
+        old.saveFlag(flag("velocity", "kept"));
+        old.saveFlag(new Flag(payer, "payer", "collusion", "cleared", 5));
+        old.clear(payer, "Staff", "fine");
+        old.close();
+        opened.remove(old);
+    }
+
+    private void assertUpgraded(Ledger upgraded) {
+        assertEquals(List.of(12.0), upgraded.recent(alt, 10).stream().map(MoneyEvent::amount).toList());
+        assertEquals("kept", upgraded.getFlags().get(0).reason());
+        assertEquals("Staff", upgraded.clearedFlags(payer, 5).get(0).clearedBy());
+        upgraded.record(payment(13, payer));
+        assertEquals(2, upgraded.recent(alt, 10).size());
+    }
+
+    @Test
+    void tablesWithoutThePrefixAreRenamedWithEverythingInThem() throws Exception {
+        fillForUpgrade(sqlite("a"));
+        try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("econguard.db"))) {
+            giveOldNames(c);
+        }
+        assertUpgraded(sqlite("a"));
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "EG_TEST_MYSQL_PORT", matches = "[0-9]+")
+    void onMySqlTheOldTablesAreRenamedByOneOfTheServersStartingTogether() throws Exception {
+        String database = freshDatabase();
+        fillForUpgrade(mysql("a", database));
+        try (Connection c = DriverManager.getConnection(mysqlUrl(database), user(), password())) {
+            giveOldNames(c);
+        }
+        List<Thread> threads = new ArrayList<>();
+        for (String id : List.of("a", "b", "c")) {
+            threads.add(new Thread(() -> mysql(id, database)));
+        }
+        threads.forEach(Thread::start);
+        for (Thread thread : threads) {
+            thread.join();
+        }
+        assertEquals(3, opened.size());
+        assertUpgraded(opened.get(0));
+        try (Connection c = DriverManager.getConnection(mysqlUrl(database), user(), password());
+             ResultSet old = c.getMetaData().getTables(database, null, "ledger", null)) {
+            assertFalse(old.next());
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "EG_TEST_MYSQL_PORT", matches = "[0-9]+")
+    void onMySqlAnotherPluginsTablesAreLeftAlone() throws Exception {
+        String database = freshDatabase();
+        fillForUpgrade(mysql("a", database));
+        try (Connection c = DriverManager.getConnection(mysqlUrl(database), user(), password());
+             Statement st = c.createStatement()) {
+            giveOldNames(c);
+            st.executeUpdate("DROP TABLE flags");
+            st.executeUpdate("CREATE TABLE flags (id INT PRIMARY KEY, country VARCHAR(32))");
+            st.executeUpdate("INSERT INTO flags VALUES (1, 'NL')");
+        }
+        Ledger upgraded = mysql("a", database);
+        assertEquals(1, upgraded.recent(alt, 10).size());
+        assertTrue(upgraded.getFlags().isEmpty());
+        assertEquals(Ledger.FlagSave.CREATED, upgraded.saveFlag(flag("velocity", "new")));
+        assertTrue(upgraded.noteFlag(alt, "Staff", "works"), "the new table has every later column too");
+        try (Connection c = DriverManager.getConnection(mysqlUrl(database), user(), password());
+             Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT country FROM flags")) {
+            assertTrue(rs.next());
+            assertEquals("NL", rs.getString(1));
+        }
     }
 
     @Test
@@ -491,8 +575,8 @@ class SharedLedgerTest {
         try (Connection c = DriverManager.getConnection(mysqlUrl(database), user(), password());
              Statement st = c.createStatement()) {
             c.setAutoCommit(false);
-            st.executeUpdate("DELETE FROM flags");
-            st.executeUpdate("INSERT INTO flag_history (uuid, type, cleared_at) VALUES ('" + alt + "', 'velocity', "
+            st.executeUpdate("DELETE FROM econguard_flags");
+            st.executeUpdate("INSERT INTO econguard_flag_history (uuid, type, cleared_at) VALUES ('" + alt + "', 'velocity', "
                     + again.timestamp() + ")");
             save.start();
             Thread.sleep(500);
@@ -532,7 +616,7 @@ class SharedLedgerTest {
         Ledger a = sqlite("a");
         try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("econguard.db"));
              Statement st = c.createStatement()) {
-            st.execute("CREATE TRIGGER reject_bad BEFORE INSERT ON ledger WHEN NEW.note = 'bad'"
+            st.execute("CREATE TRIGGER reject_bad BEFORE INSERT ON econguard_ledger WHEN NEW.note = 'bad'"
                     + " BEGIN SELECT RAISE(ABORT, 'bad row'); END");
         }
         a.record(payment(1, payer));
@@ -576,7 +660,7 @@ class SharedLedgerTest {
         a.flush();
         try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("econguard.db"));
              Statement st = c.createStatement()) {
-            st.executeUpdate("UPDATE ledger SET created_at = created_at - 864000");
+            st.executeUpdate("UPDATE econguard_ledger SET created_at = created_at - 864000");
         }
         a.record(payment(3, payer));
         a.saveFlag(new Flag(payer, "payer", "collusion", "x", 5));

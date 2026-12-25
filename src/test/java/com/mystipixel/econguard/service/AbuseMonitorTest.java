@@ -213,7 +213,7 @@ class AbuseMonitorTest {
         assertTrue(ledger.clearFlag(alt, "Moderator"));
         assertTrue(ledger.clearedAt(alt) > 0);
         try (var c = java.sql.DriverManager.getConnection("jdbc:sqlite:" + folder.resolve("econguard.db"));
-             var st = c.prepareStatement("SELECT type, cleared_by, raised_at FROM flag_history WHERE uuid = ?")) {
+             var st = c.prepareStatement("SELECT type, cleared_by, raised_at FROM econguard_flag_history WHERE uuid = ?")) {
             st.setString(1, alt.toString());
             var rs = st.executeQuery();
             assertTrue(rs.next());
@@ -328,10 +328,10 @@ class AbuseMonitorTest {
              Statement st = c.createStatement()) {
             // an install from before the schema version table
             st.executeUpdate("DROP TABLE econguard_schema_version");
-            st.executeUpdate("DROP TABLE flags");
-            st.executeUpdate("CREATE TABLE flags (uuid TEXT PRIMARY KEY, username TEXT, type TEXT NOT NULL,"
+            st.executeUpdate("DROP TABLE econguard_flags");
+            st.executeUpdate("CREATE TABLE econguard_flags (uuid TEXT PRIMARY KEY, username TEXT, type TEXT NOT NULL,"
                     + " reason TEXT NOT NULL, created_at INTEGER NOT NULL)");
-            st.executeUpdate("INSERT INTO flags VALUES ('" + alt + "', 'alt', 'velocity', 'old', 1)");
+            st.executeUpdate("INSERT INTO econguard_flags VALUES ('" + alt + "', 'alt', 'velocity', 'old', 1)");
         }
         ledger = new Ledger(plugin);
         assertTrue(ledger.connect());
