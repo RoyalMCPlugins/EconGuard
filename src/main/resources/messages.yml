@@ -1,4 +1,4 @@
-# EconGuard messages. Colour codes use &. Placeholders look like %player%.
+# EconGuard messages. Colour codes use & (and &#RRGGBB). Placeholders look like %player%.
 # A key missing from this file falls back to the plugin's built-in default.
 # Set a chat line to "" to hide it.
 
