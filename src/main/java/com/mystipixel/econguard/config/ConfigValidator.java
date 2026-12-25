@@ -59,7 +59,8 @@ public final class ConfigValidator {
         }
         double swing = config.getDouble("detection.item-transfers.bazaar-price-swing", 0.5);
         if (!(swing >= 0)) {
-            warn("detection.item-transfers.bazaar-price-swing must be 0 or more; 0 is used instead.");
+            warn("detection.item-transfers.bazaar-price-swing must be 0 or more, so it "
+                    + (swing < 0 ? "counts as 0." : "is ignored."));
         }
         warnIfNegative("detection.many-payers.threshold", config.getDouble("detection.many-payers.threshold", 50_000_000.0));
         warnIfNegative("detection.returned-items.threshold", config.getDouble("detection.returned-items.threshold", 50_000_000.0));

@@ -12,7 +12,7 @@ import java.util.Locale;
 
 /**
  * Prices from the places an owner already keeps them, first answer wins: the {@code item-values} table
- * in EconGuard's config, then RoyalBazaar's price. Enchanted, renamed or damaged gear, filled
+ * in EconGuard's config, then RoyalBazaar's current price. Enchanted, renamed or damaged gear, filled
  * containers and custom items nobody listed have no price here and are never guessed. Main thread only.
  */
 public final class ItemPrices implements ItemValuer {
@@ -31,6 +31,15 @@ public final class ItemPrices implements ItemValuer {
 
     @Override
     public double unitValue(ItemStack stack) {
+        return value(stack, false);
+    }
+
+    @Override
+    public double steadyValue(ItemStack stack) {
+        return value(stack, true);
+    }
+
+    private double value(ItemStack stack, boolean steady) {
         if (stack == null || stack.getType().isAir()) {
             return Double.NaN;
         }
@@ -39,15 +48,15 @@ public final class ItemPrices implements ItemValuer {
         if (custom != null) {
             // a custom item is worth what its own id says, never what its base material is
             double listed = listed(table, custom);
-            return Double.isFinite(listed) ? listed : bazaar(stack);
+            return Double.isFinite(listed) ? listed : bazaar(stack, steady);
         }
         // exactly the plain item, or RoyalItems' dressing of it; anything renamed, enchanted, damaged, trimmed,
         // filled or tagged by another plugin is a different thing
         if (!royalItems.isPlain(stack)) {
-            return bazaar(stack);
+            return bazaar(stack, steady);
         }
         double listed = listed(table, stack.getType().name());
-        return Double.isFinite(listed) ? listed : bazaar(stack);
+        return Double.isFinite(listed) ? listed : bazaar(stack, steady);
     }
 
     // keys are matched without regard to case or a minecraft: prefix
@@ -97,7 +106,7 @@ public final class ItemPrices implements ItemValuer {
 
     // RoyalBazaar's mid price for the listing that sells this exact item. It matches the way its own
     // sell does, so an enchanted or renamed item is not mistaken for the plain one.
-    private double bazaar(ItemStack stack) {
+    private double bazaar(ItemStack stack, boolean steady) {
         if (!plugin.getConfig().getBoolean("detection.item-transfers.bazaar-prices", true)
                 || !Bukkit.isPrimaryThread()) {
             return Double.NaN;
@@ -119,6 +128,9 @@ public final class ItemPrices implements ItemValuer {
                 return Double.NaN;
             }
             double price = ((Number) listing.getClass().getMethod("price").invoke(listing)).doubleValue();
+            if (!steady) {
+                return price > 0 && Double.isFinite(price) ? price : Double.NaN;
+            }
             return near(price, base(listing),
                     plugin.getConfig().getDouble("detection.item-transfers.bazaar-price-swing", 0.5));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError failed) {

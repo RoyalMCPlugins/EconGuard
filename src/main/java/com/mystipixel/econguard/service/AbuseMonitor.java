@@ -296,6 +296,21 @@ public final class AbuseMonitor {
         }
     }
 
+    /**
+     * A deal in which a player came out {@code gain} ahead by today's market price, and {@code steadyGain}
+     * by a price near the item's base. When only the second one is large, the market may have been moved to
+     * make the deal look fair: announced, never flagged, since prices also move by themselves.
+     */
+    public void movedPrice(UUID receiver, String receiverName, String giverName, String source, double gain,
+                           double steadyGain) {
+        double large = largeThreshold(source);
+        if (large > 0 && steadyGain >= large && gain < large) {
+            alerter.alert(messages.get("alerts.moved-price", "player", shown(receiverName),
+                    "amount", Text.money(steadyGain, plugin.getConfig().getString("currency-symbol", "$")),
+                    "counterparty", shown(giverName), "source", Text.literal(source)));
+        }
+    }
+
     private void incomingChecks(MoneyEvent event, long now, String symbol, boolean young) {
 
         double youngIncoming = plugin.getConfig().getDouble("detection.young-incoming-transfer", 50_000_000.0);

@@ -113,16 +113,16 @@ detection:
     window-minutes: 60
     threshold: 500000000.0
 
-  # Several young accounts giving one player at least this much together within the window. Each may only pay
-  # a little. Staff are alerted; nobody is flagged for it. threshold 0 = off.
+  # One player receiving at least this much from several young accounts together within the window. Each may
+  # only pay a little. Sales of items without a known price count in full. Staff are alerted; nobody is flagged for it. threshold 0 = off.
   many-payers:
     enabled: true
     window-hours: 24
     payers: 4
     threshold: 50000000.0
 
-  # The same item going both ways between two players within the window, while one of them ends up at least
-  # this much richer. Staff are alerted; nobody is flagged for it. threshold 0 = off.
+  # The same kind of item going both ways between two players within the window, while one of them ends up at
+  # least this much richer. Sales only count here with item-transfers.sales on. Staff are alerted; nobody is flagged for it. threshold 0 = off.
   returned-items:
     enabled: true
     window-hours: 48
@@ -149,8 +149,9 @@ detection:
     sale-gap: 0.5
     # Use RoyalBazaar's current price for items it lists, after the item-values table below.
     bazaar-prices: true
-    # How far that price may be from the item's base price in RoyalBazaar. 0.5: from half to one and a half
-    # times the base price. 0 = always the base price.
+    # Staff are alerted when a trade or sale worth detection.large-transaction or more only looks fair because
+    # RoyalBazaar's price is this far from the item's base price. 0.5: below half or above one and a half times
+    # the base price. Nobody is flagged for it.
     bazaar-price-swing: 0.5
     # A young account receiving this many item stacks that have no price, without giving any items back,
     # raises an alert (never a flag) that says what it paid. 0 = off.

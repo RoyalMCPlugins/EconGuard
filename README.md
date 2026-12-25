@@ -179,8 +179,8 @@ time played on all of them, so a long-time player's first visit to a second serv
 | **Young incoming transfer** | a young account *receives* ≥ `young-incoming-transfer` in one go | young only |
 | **Velocity** | a young account gains ≥ `threshold` incoming within `window-minutes` | young only |
 | **Counterparty correlation** | the same payer funds the same receiver ≥ `threshold` within `window-minutes` — **both** are flagged | **all ages** |
-| **Many payers** | at least `payers` young accounts give one player ≥ `threshold` together within `window-hours` | young payers; alert only |
-| **Returned items** | the same item goes both ways between two players within `window-hours` while one gains ≥ `threshold` in money | all ages; alert only |
+| **Many payers** | one player receives ≥ `threshold` from at least `payers` young accounts together within `window-hours` | young payers; alert only |
+| **Returned items** | the same kind of item goes both ways between two players within `window-hours` while one gains ≥ `threshold` in money | all ages; alert only |
 
 Counterparty correlation deliberately ignores account age: it catches the *ring*, and the seller in an
 RMT ring is usually an established account. That's what a per-plugin anti-abuse layer structurally
@@ -292,8 +292,8 @@ items, and checks the player who came out ahead as if they had been paid the dif
 `EconGuard.recordTrade(...)`.
 
 **What an item is worth** comes from the `item-values` table in `config.yml` first, then from
-RoyalBazaar's current price when the bazaar lists that exact item, held within `bazaar-price-swing` of the item's
-base price there. Anything else is *unpriced*:
+RoyalBazaar's current price when the bazaar lists that exact item. When a large deal only looks fair because that
+price is far from the item's base price (`bazaar-price-swing`), staff get an alert. Anything else is *unpriced*:
 enchanted, renamed or damaged gear, filled shulkers and custom items nobody listed are never guessed at. An unpriced item
 adds nothing to the value, a player who paid with unpriced items is not counted as ahead, and a young
 account that is handed several unpriced stacks without giving items back raises an alert for staff
@@ -388,7 +388,7 @@ Point every server at the same MySQL/MariaDB database and they share one ledger 
 
 - **Upgrade every server together when the ledger format changes.** The version that added item
   transfers moved the ledger to schema 2, the flag history moved it to schema 3, and the shared account ages moved it to schema 4, flag notes and
-  the economy totals moved it to schema 5, schema 6 gave every table a name of its own, and flag states moved it to schema 7. Once one server
+  the economy totals moved it to schema 5, schema 6 gave every table a name of its own, flag states moved it to schema 7, and linked accounts moved it to schema 8. Once one server
   has started on a new schema, a server still on an older EconGuard refuses to start its storage against that database until it is updated too.
 - **Flags reach every server.** Each server re-reads the flags every `refresh-seconds`, so a player
   flagged on one server is refused on the others (with `block-flagged-trades`) within that time, and

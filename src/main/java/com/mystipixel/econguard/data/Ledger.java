@@ -180,6 +180,10 @@ public final class Ledger {
             addColumn(connection, "econguard_flag_history", "outcome_by", "VARCHAR(64)");
             EconomyTotals.createTables(connection, mysql());
             LinkedAccounts.createTables(connection, mysql());
+            try (Statement statement = connection.createStatement()) {
+                statement.executeUpdate("CREATE TABLE IF NOT EXISTS econguard_alerts (id VARCHAR(100) NOT NULL PRIMARY KEY,"
+                        + " announced_at BIGINT NOT NULL)" + (mysql() ? " DEFAULT CHARSET=utf8mb4" : ""));
+            }
             addTimeIndex(connection);
         });
         if (before < SCHEMA_VERSION) {
@@ -1114,6 +1118,35 @@ public final class Ledger {
                 .sorted(java.util.Comparator.comparingDouble(Payer::amount).reversed()).toList();
     }
 
+    /**
+     * Whether this server is the one to announce {@code key}: true once per time {@code since} moves past the
+     * last announcement, over all servers sharing the database. True when the database cannot tell. Blocks.
+     */
+    public boolean claimAlert(String key, long now, long since) {
+        try {
+            return tx().inTransaction(tx -> {
+                try (PreparedStatement update = tx.connection().prepareStatement(
+                        "UPDATE econguard_alerts SET announced_at = ? WHERE id = ? AND announced_at < ?")) {
+                    update.setLong(1, now);
+                    update.setString(2, key);
+                    update.setLong(3, since);
+                    if (update.executeUpdate() > 0) {
+                        return true;
+                    }
+                }
+                try (PreparedStatement insert = tx.connection().prepareStatement(tx.dialect().insertIgnore()
+                        + " INTO econguard_alerts (id, announced_at) VALUES (?, ?)")) {
+                    insert.setString(1, key);
+                    insert.setLong(2, now);
+                    return insert.executeUpdate() > 0;
+                }
+            });
+        } catch (SQLException exception) {
+            plugin.getLogger().warning("Could not note an alert as sent: " + exception.getMessage());
+            return true;
+        }
+    }
+
     /** What two players received from each other since an epoch second, money and items, newest first. Blocks. */
     public List<Row> exchanged(UUID a, UUID b, long since) {
         flushBeforeRead();
@@ -1777,6 +1810,10 @@ public final class Ledger {
         try {
             try (Connection connection = connection()) {
                 EconomyTotals.prune(connection, java.time.LocalDate.now());
+                try (Statement statement = connection.createStatement()) {
+                    statement.executeUpdate("DELETE FROM econguard_alerts WHERE announced_at < "
+                            + (Instant.now().getEpochSecond() - 90 * 86_400L));
+                }
             }
             if (retentionDays > 0) {
                 expired = pruneOlder(Instant.now().getEpochSecond() - retentionDays * 86_400L);

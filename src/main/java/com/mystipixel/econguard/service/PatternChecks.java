@@ -97,12 +97,29 @@ final class PatternChecks {
                 }
                 double total = young.stream().mapToDouble(Ledger.Payer::amount).sum();
                 if (young.size() >= payers && total >= threshold && !recently(key, hours, event.player(), null)) {
-                    announced.put(key, now());
-                    alerter.alert(messages.get("alerts.many-payers", "player", name(event.playerName()),
-                            "count", String.valueOf(young.size()), "amount", money(total),
-                            "hours", String.valueOf(hours)));
+                    announce(key, since(hours, event.player(), null), messages.get("alerts.many-payers",
+                            "player", name(event.playerName()), "count", String.valueOf(young.size()),
+                            "amount", money(total), "hours", String.valueOf(hours)));
                 }
             });
+        }
+    }
+
+    // once per window, whichever server sharing the ledger sees it first, also after a restart
+    private void announce(String key, long since, String message) {
+        announced.put(key, now());
+        try {
+            checks.execute(() -> {
+                if (ledger.claimAlert(key, now(), since) && plugin.isEnabled()) {
+                    try {
+                        plugin.getServer().getScheduler().runTask(plugin, () -> alerter.alert(message));
+                    } catch (IllegalPluginAccessException | IllegalStateException disabled) {
+                        // shutting down
+                    }
+                }
+            });
+        } catch (RejectedExecutionException busy) {
+            announced.remove(key); // the next payment tries again
         }
     }
 
@@ -135,22 +152,29 @@ final class PatternChecks {
             if (toA.isEmpty() || Math.abs(net) < threshold || recently(key, hours, a, b)) {
                 return;
             }
-            announced.put(key, now());
-            alerter.alert(messages.get("alerts.returned-items", "player", name(net > 0 ? aName : bName),
+            announce(key, since, messages.get("alerts.returned-items", "player", name(net > 0 ? aName : bName),
                     "counterparty", name(net > 0 ? bName : aName), "amount", money(Math.abs(net)),
                     "item", Text.literal(toA.iterator().next()), "hours", String.valueOf(hours)));
         });
     }
 
-    /** "3x DIAMOND, 1x STONE" as its items without the amounts; any other wording is one item. */
+    private static final java.util.regex.Pattern ITEM = java.util.regex.Pattern.compile("(?:^|[\\s\\[])\\d+x ([^\"{\\[\\],]+)");
+
+    /**
+     * The kinds of item in a text such as {@code 1x ELYTRA "Wings" {UNBREAKING 3}, 1x CHEST [contains: 3x STONE]}:
+     * elytra, chest and stone. Names and enchantments are left out, because an anvil changes them and not
+     * every plugin reports them. A text without amounts is one item.
+     */
     static Set<String> items(String text) {
         Set<String> items = new HashSet<>();
         if (text != null) {
-            for (String part : Text.strip(text).split(", (?=\\d+x )")) {
-                String item = part.strip().replaceFirst("^\\d+x ", "").toLowerCase(Locale.ROOT);
-                if (!item.isEmpty()) {
-                    items.add(item);
-                }
+            String plain = Text.strip(text);
+            java.util.regex.Matcher found = ITEM.matcher(plain.replaceAll("\"[^\"]*\"", "\""));
+            while (found.find()) {
+                items.add(found.group(1).strip().toLowerCase(Locale.ROOT));
+            }
+            if (items.isEmpty() && !plain.isBlank()) {
+                items.add(plain.strip().toLowerCase(Locale.ROOT));
             }
         }
         return items;

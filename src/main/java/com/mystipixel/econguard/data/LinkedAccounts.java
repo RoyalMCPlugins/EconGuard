@@ -77,7 +77,7 @@ public final class LinkedAccounts {
 
     /** Notes that a player is on this address now. Does nothing while the option is off. */
     public void seen(UUID player, String name, InetAddress address) {
-        AddressKey current = enabled() ? key() : null;
+        AddressKey current = enabled() && !ledger.away() ? key() : null;
         String hash = current == null ? null : current.hash(address);
         if (hash == null) {
             return;
@@ -121,6 +121,10 @@ public final class LinkedAccounts {
     // nothing made with it is left.
     private static boolean sameKey(Connection connection, String fingerprint, String insertIgnore, String lock)
             throws SQLException {
+        // no lock while the key is the usual one, so players joining together do not wait for each other
+        if (fingerprint.equals(storedKey(connection, ""))) {
+            return true;
+        }
         String stored = storedKey(connection, lock);
         if (stored == null) {
             try (PreparedStatement insert = connection.prepareStatement(
@@ -180,27 +184,31 @@ public final class LinkedAccounts {
      */
     public List<Linked> of(UUID player) throws SQLException {
         List<Linked> linked = new ArrayList<>();
-        if (!enabled()) {
+        if (!enabled() || ledger.away()) {
             return linked;
         }
         long since = now() - days() * 86_400L;
         try (Connection connection = ledger.connection();
              PreparedStatement select = connection.prepareStatement("""
-                     SELECT other.uuid, MAX(other.username), MAX(other.last_seen) AS seen
+                     SELECT other.uuid, other.username, other.last_seen
                      FROM econguard_addresses mine
                      JOIN econguard_addresses other ON other.address = mine.address AND other.uuid <> mine.uuid
                      WHERE mine.uuid = ? AND mine.last_seen >= ? AND other.last_seen >= ?
                        AND (SELECT COUNT(*) FROM econguard_addresses everyone
                             WHERE everyone.address = mine.address AND everyone.last_seen >= ?) <= ?
-                     GROUP BY other.uuid ORDER BY seen DESC""")) {
+                     ORDER BY other.last_seen DESC""")) {
             select.setString(1, player.toString());
             select.setLong(2, since);
             select.setLong(3, since);
             select.setLong(4, since);
             select.setInt(5, Math.max(2, plugin.getConfig().getInt("linked-accounts.max-accounts-per-address", 10)));
             try (ResultSet rs = select.executeQuery()) {
+                java.util.Set<String> listed = new java.util.HashSet<>();
                 while (rs.next()) {
-                    linked.add(new Linked(UUID.fromString(rs.getString(1)), rs.getString(2), rs.getLong(3)));
+                    // on several shared connections: once, as last seen
+                    if (listed.add(rs.getString(1))) {
+                        linked.add(new Linked(UUID.fromString(rs.getString(1)), rs.getString(2), rs.getLong(3)));
+                    }
                 }
             }
         }

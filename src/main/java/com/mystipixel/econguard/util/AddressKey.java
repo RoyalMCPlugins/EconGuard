@@ -35,8 +35,12 @@ public final class AddressKey {
         if (!Files.exists(file)) {
             byte[] fresh = new byte[BYTES];
             new SecureRandom().nextBytes(fresh);
-            createPrivate(file);
-            Files.writeString(file, Base64.getEncoder().encodeToString(fresh) + "\n", StandardCharsets.UTF_8);
+            // moved into place once whole, so a crash never leaves an empty key file
+            Path fresher = file.resolveSibling(file.getFileName() + ".tmp");
+            Files.deleteIfExists(fresher);
+            createPrivate(fresher);
+            Files.writeString(fresher, Base64.getEncoder().encodeToString(fresh) + "\n", StandardCharsets.UTF_8);
+            Files.move(fresher, file);
         }
         byte[] key;
         try {
