@@ -249,7 +249,8 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
         getServer().getScheduler().runTaskTimerAsynchronously(this, () -> {
             // read on each pass, so a reload applies
             int maxPerPlayer = getConfig().getInt("database.max-rows-per-player", 500);
-            int removed = ledger.prune(maxPerPlayer, getConfig().getInt("database.retention-days", 0));
+            int removed = ledger.prune(maxPerPlayer, getConfig().getInt("database.retention-days", 0),
+                    getConfig().getStringList("database.separate-sources"));
             if (removed > 0) {
                 getLogger().info("Pruned " + removed + " old ledger rows.");
             }

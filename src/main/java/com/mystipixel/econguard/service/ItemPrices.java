@@ -12,7 +12,7 @@ import java.util.Locale;
 
 /**
  * Prices from the places an owner already keeps them, first answer wins: the {@code item-values} table
- * in EconGuard's config, then RoyalBazaar's current price. Enchanted, renamed or damaged gear, filled
+ * in EconGuard's config, then RoyalBazaar's price. Enchanted, renamed or damaged gear, filled
  * containers and custom items nobody listed have no price here and are never guessed. Main thread only.
  */
 public final class ItemPrices implements ItemValuer {
@@ -119,7 +119,8 @@ public final class ItemPrices implements ItemValuer {
                 return Double.NaN;
             }
             double price = ((Number) listing.getClass().getMethod("price").invoke(listing)).doubleValue();
-            return price > 0 && Double.isFinite(price) ? price : Double.NaN;
+            return near(price, base(listing),
+                    plugin.getConfig().getDouble("detection.item-transfers.bazaar-price-swing", 0.5));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError failed) {
             if (!bazaarWarned) {
                 bazaarWarned = true;
@@ -127,6 +128,30 @@ public final class ItemPrices implements ItemValuer {
             }
             return Double.NaN;
         }
+    }
+
+    // the price the owner gave the item; NaN on a RoyalBazaar that does not tell
+    private static double base(Object listing) throws ReflectiveOperationException {
+        try {
+            return ((Number) listing.getClass().getMethod("base").invoke(listing)).doubleValue();
+        } catch (NoSuchMethodException older) {
+            return Double.NaN;
+        }
+    }
+
+    /**
+     * The current price, held within {@code swing} of the base price (0.5: from half to one and a half times
+     * it). NaN when there is no usable price.
+     */
+    static double near(double price, double base, double swing) {
+        if (!(price > 0) || !Double.isFinite(price)) {
+            return Double.NaN;
+        }
+        if (!(base > 0) || !Double.isFinite(base) || Double.isNaN(swing)) {
+            return price;
+        }
+        double room = Math.max(0, swing);
+        return Math.max(base * Math.max(0, 1 - room), Math.min(base * (1 + room), price));
     }
 
     private static Object service(String className) {

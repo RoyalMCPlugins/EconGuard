@@ -42,6 +42,9 @@ storage:
 database:
   # Keep at most this many ledger rows per player (pruned on startup and daily). 0 = unlimited.
   max-rows-per-player: 500
+  # Sources (as shown in /econguard history) that are counted on their own: a player keeps that many rows of
+  # each of these, and as many of everything else together. [] = count everything together.
+  separate-sources: [pay, trade, auction]
   # Also remove rows older than this many days. Flagged players' rows are kept. 0 = no age limit.
   retention-days: 0
 
@@ -99,6 +102,21 @@ detection:
     window-minutes: 60
     threshold: 500000000.0
 
+  # Several young accounts giving one player at least this much together within the window. Each may only pay
+  # a little. Staff are alerted; nobody is flagged for it. threshold 0 = off.
+  many-payers:
+    enabled: true
+    window-hours: 24
+    payers: 4
+    threshold: 50000000.0
+
+  # The same item going both ways between two players within the window, while one of them ends up at least
+  # this much richer. Staff are alerted; nobody is flagged for it. threshold 0 = off.
+  returned-items:
+    enabled: true
+    window-hours: 48
+    threshold: 50000000.0
+
   # Items that change hands in a trade. Each side's items are valued, and the player who came out ahead
   # is checked as if they had been paid the difference.
   item-transfers:
@@ -120,6 +138,9 @@ detection:
     sale-gap: 0.5
     # Use RoyalBazaar's current price for items it lists, after the item-values table below.
     bazaar-prices: true
+    # How far that price may be from the item's base price in RoyalBazaar. 0.5: from half to one and a half
+    # times the base price. 0 = always the base price.
+    bazaar-price-swing: 0.5
     # A young account receiving this many item stacks that have no price, without giving any items back,
     # raises an alert (never a flag) that says what it paid. 0 = off.
     unvalued-alert: 3

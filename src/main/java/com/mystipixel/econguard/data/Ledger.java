@@ -1082,6 +1082,67 @@ public final class Ledger {
         }
     }
 
+    /**
+     * What each other player gave {@code receiver} since an epoch second, counted as {@link #receivedSince}
+     * counts it, largest first. Blocks.
+     */
+    public List<Payer> givers(UUID receiver, long since) {
+        flushBeforeRead();
+        java.util.Map<UUID, Payer> givers = new java.util.HashMap<>();
+        try (Connection connection = connection();
+             PreparedStatement select = connection.prepareStatement(
+                     "SELECT counterparty, counterparty_name, amount, note FROM econguard_ledger WHERE uuid = ?"
+                             + " AND created_at >= ? AND incoming = 1 AND counterparty IS NOT NULL")) {
+            select.setString(1, receiver.toString());
+            select.setLong(2, since);
+            try (ResultSet rs = select.executeQuery()) {
+                while (rs.next()) {
+                    double counted = CountedNote.counted(rs.getDouble(3), rs.getString(4));
+                    if (counted > 0) {
+                        UUID giver = UUID.fromString(rs.getString(1));
+                        givers.merge(giver, new Payer(giver, rs.getString(2), 1, counted), (a, b) -> new Payer(giver,
+                                b.name() == null ? a.name() : b.name(), a.count() + 1, a.amount() + b.amount()));
+                    }
+                }
+            }
+        } catch (SQLException exception) {
+            plugin.getLogger().warning("Could not read who paid " + receiver + ": " + exception.getMessage());
+            return List.of();
+        }
+        return givers.values().stream()
+                .sorted(java.util.Comparator.comparingDouble(Payer::amount).reversed()).toList();
+    }
+
+    /** What two players received from each other since an epoch second, money and items, newest first. Blocks. */
+    public List<Row> exchanged(UUID a, UUID b, long since) {
+        flushBeforeRead();
+        List<Row> rows = new ArrayList<>();
+        try (Connection connection = connection();
+             PreparedStatement select = connection.prepareStatement("""
+                SELECT uuid, username, source, action, amount, incoming, counterparty, counterparty_name,
+                       item, balance_after, note, created_at, kind
+                FROM econguard_ledger
+                WHERE ((uuid = ? AND counterparty = ?) OR (uuid = ? AND counterparty = ?))
+                  AND incoming = 1 AND created_at >= ?
+                ORDER BY created_at DESC, id DESC LIMIT 1000""")) {
+            select.setString(1, a.toString());
+            select.setString(2, b.toString());
+            select.setString(3, b.toString());
+            select.setString(4, a.toString());
+            select.setLong(5, since);
+            try (ResultSet rs = select.executeQuery()) {
+                while (rs.next()) {
+                    rows.add(new Row(readEvent(rs), rs.getLong("created_at"), rs.getString("kind")));
+                }
+            }
+        } catch (SQLException exception) {
+            plugin.getLogger().warning("Could not read what " + a + " and " + b + " exchanged: "
+                    + exception.getMessage());
+            return List.of();
+        }
+        return rows;
+    }
+
     public long countLedger() {
         flushBeforeRead();
         try (Connection connection = connection();
@@ -1689,6 +1750,14 @@ public final class Ledger {
 
     /** {@link #prune(int)}, and with {@code retentionDays} above 0 also every row older than that. */
     public int prune(int maxPerPlayer, int retentionDays) {
+        return prune(maxPerPlayer, retentionDays, List.of());
+    }
+
+    /**
+     * {@link #prune(int, int)} with some sources counted apart: a player keeps {@code maxPerPlayer} rows of
+     * each of them, and as many of all the others together.
+     */
+    public int prune(int maxPerPlayer, int retentionDays, java.util.Collection<String> separateSources) {
         if (dataSource == null) {
             return 0;
         }
@@ -1714,7 +1783,7 @@ public final class Ledger {
         } catch (SQLException exception) {
             plugin.getLogger().warning("Could not prune old ledger rows: " + exception.getMessage());
         }
-        return maxPerPlayer <= 0 ? expired : expired + prunePerPlayer(maxPerPlayer);
+        return maxPerPlayer <= 0 ? expired : expired + prunePerPlayer(maxPerPlayer, separateSources);
     }
 
     // a flagged player's rows stay, whatever their age, until the flag is cleared
@@ -1741,7 +1810,13 @@ public final class Ledger {
         }
     }
 
-    private int prunePerPlayer(int maxPerPlayer) {
+    private int prunePerPlayer(int maxPerPlayer, java.util.Collection<String> separateSources) {
+        java.util.Set<String> separate = new java.util.TreeSet<>();
+        for (String source : separateSources) {
+            if (source != null && !source.isBlank()) {
+                separate.add(source.trim().toLowerCase(Locale.ROOT));
+            }
+        }
         // rows carry the time they were recorded, which a retried flush can insert a little later
         long passStart = Instant.now().getEpochSecond() - PRUNE_OVERLAP_SECONDS;
         String select = prunedSince == 0
@@ -1777,7 +1852,10 @@ public final class Ledger {
                     continue;
                 }
                 skippedFlagged.remove(player);
-                removed += prunePlayer(player, maxPerPlayer);
+                removed += prunePlayer(player, maxPerPlayer, separate, true);
+                for (String source : separate) {
+                    removed += prunePlayer(player, maxPerPlayer, List.of(source), false);
+                }
             }
         } catch (SQLException exception) {
             plugin.getLogger().warning("Could not prune ledger: " + exception.getMessage());
@@ -1788,14 +1866,19 @@ public final class Ledger {
     }
 
     // Deletes a chunk at a time, so other servers' inserts only ever wait for one small delete.
-    private int prunePlayer(String player, int keep) throws SQLException {
+    // sources: the rows to look at, or with except the ones to leave out
+    private int prunePlayer(String player, int keep, java.util.Collection<String> sources, boolean except)
+            throws SQLException {
+        String of = sources.isEmpty() ? "" : " AND LOWER(source) " + (except ? "NOT IN (" : "IN (")
+                + String.join(",", java.util.Collections.nCopies(sources.size(), "?")) + ")";
         long oldestKept;
         long oldestKeptId;
         try (Connection connection = connection();
              PreparedStatement statement = connection.prepareStatement(
-                     "SELECT created_at, id FROM econguard_ledger WHERE uuid = ? ORDER BY created_at DESC, id DESC LIMIT 1 OFFSET ?")) {
+                     "SELECT created_at, id FROM econguard_ledger WHERE uuid = ?" + of + " ORDER BY created_at DESC, id DESC LIMIT 1 OFFSET ?")) {
             statement.setString(1, player);
-            statement.setInt(2, keep - 1);
+            int next = setAll(statement, 2, sources);
+            statement.setInt(next, keep - 1);
             try (ResultSet rs = statement.executeQuery()) {
                 if (!rs.next()) {
                     return 0;
@@ -1804,7 +1887,7 @@ public final class Ledger {
                 oldestKeptId = rs.getLong(2);
             }
         }
-        String select = "SELECT id FROM econguard_ledger WHERE uuid = ? AND (created_at < ? OR (created_at = ? AND id < ?)) LIMIT "
+        String select = "SELECT id FROM econguard_ledger WHERE uuid = ?" + of + " AND (created_at < ? OR (created_at = ? AND id < ?)) LIMIT "
                 + PRUNE_CHUNK;
         int removed = 0;
         while (true) {
@@ -1812,9 +1895,10 @@ public final class Ledger {
             try (Connection connection = connection();
                  PreparedStatement statement = connection.prepareStatement(select)) {
                 statement.setString(1, player);
-                statement.setLong(2, oldestKept);
-                statement.setLong(3, oldestKept);
-                statement.setLong(4, oldestKeptId);
+                int next = setAll(statement, 2, sources);
+                statement.setLong(next, oldestKept);
+                statement.setLong(next + 1, oldestKept);
+                statement.setLong(next + 2, oldestKeptId);
                 try (ResultSet rs = statement.executeQuery()) {
                     while (rs.next()) {
                         doomed.add(rs.getLong(1));
@@ -1829,6 +1913,14 @@ public final class Ledger {
                 return removed;
             }
         }
+    }
+
+    private static int setAll(PreparedStatement statement, int index, java.util.Collection<String> values)
+            throws SQLException {
+        for (String value : values) {
+            statement.setString(index++, value);
+        }
+        return index;
     }
 
     private int delete(List<Long> ids) throws SQLException {
