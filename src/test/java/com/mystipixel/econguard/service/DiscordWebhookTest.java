@@ -53,7 +53,7 @@ class DiscordWebhookTest {
             public void close() {
             }
         });
-        webhook = new DiscordWebhook(() -> url, logger, sender) {
+        webhook = new DiscordWebhook("alerts", () -> url, logger, sender) {
             @Override
             void pause(long millis) {
                 pauses.add(millis);
@@ -121,7 +121,7 @@ class DiscordWebhookTest {
         answering().send("line");
         await(() -> logged.size() == 1);
         assertEquals(1, posted.size());
-        assertEquals("Could not send to the Discord webhook: Discord answered 404.", logged.get(0));
+        assertEquals("Could not send to the Discord webhook for alerts: Discord answered 404.", logged.get(0));
 
         open((target, json) -> {
             throw new java.io.IOException("failed for " + target);

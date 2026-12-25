@@ -10,6 +10,9 @@ notify-staff: true
 # Optional Discord webhook for alerts and flags. Leave blank to disable.
 discord-webhook: ""
 
+# Webhook for flags alone, so they get a channel of their own. Blank sends them to discord-webhook.
+discord-flag-webhook: ""
+
 # Built-in reporters for plugins that move money without telling EconGuard.
 integrations:
   # EssentialsX /pay: record both sides of every player-to-player payment. Ignored without EssentialsX.

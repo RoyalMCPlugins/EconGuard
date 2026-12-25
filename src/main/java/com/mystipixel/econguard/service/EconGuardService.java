@@ -364,7 +364,12 @@ public final class EconGuardService implements EconGuardAPI {
 
     @Override
     public boolean clearFlag(UUID player, String clearedBy, String note) {
-        List<Ledger.ClearedFlag> cleared = ledger.clear(player, clearedBy, note);
+        return clearFlag(player, clearedBy, note, null);
+    }
+
+    /** {@link #clearFlag(UUID, String, String)} with what staff decided, or null. */
+    public boolean clearFlag(UUID player, String clearedBy, String note, String outcome) {
+        List<Ledger.ClearedFlag> cleared = ledger.clear(player, clearedBy, note, outcome);
         announceCleared(cleared);
         return !cleared.isEmpty();
     }

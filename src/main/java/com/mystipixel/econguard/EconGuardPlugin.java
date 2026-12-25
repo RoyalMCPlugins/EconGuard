@@ -39,6 +39,7 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
     // the storage section the plugin started with; later edits to it wait for a restart
     private Map<String, Object> storageAtStart = Map.of();
     private DiscordWebhook webhook;
+    private DiscordWebhook flagWebhook;
     private DiscordWebhook digestWebhook;
     private EconomyDigest digest;
     private Ledger ledger;
@@ -68,13 +69,14 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
             return;
         }
 
-        this.webhook = new DiscordWebhook(() -> getConfig().getString("discord-webhook", ""), getLogger());
-        Alerter alerter = new Alerter(this, webhook);
+        this.webhook = new DiscordWebhook("alerts", () -> getConfig().getString("discord-webhook", ""), getLogger());
+        this.flagWebhook = new DiscordWebhook("flags", () -> orAlerts("discord-flag-webhook"), getLogger());
+        Alerter alerter = new Alerter(this, webhook, flagWebhook);
         this.monitor = new AbuseMonitor(this, ledger, alerter, messages);
         this.service = new EconGuardService(this, ledger, monitor,
                 new com.mystipixel.econguard.service.ItemPrices(this));
 
-        this.digestWebhook = new DiscordWebhook(this::digestUrl, getLogger());
+        this.digestWebhook = new DiscordWebhook("the economy report", () -> orAlerts("economy.digest-webhook"), getLogger());
         this.digest = new EconomyDigest(this, ledger, messages, digestWebhook, Clock.systemDefaultZone());
 
         getServer().getServicesManager().register(EconGuardAPI.class, service, this, ServicePriority.Normal);
@@ -103,8 +105,9 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
         getLogger().info("EconGuard enabled. Economy audit + anti-abuse core is active.");
     }
 
-    private String digestUrl() {
-        String own = getConfig().getString("economy.digest-webhook", "");
+    // a webhook setting of its own, or the one for alerts while that is blank
+    private String orAlerts(String setting) {
+        String own = getConfig().getString(setting, "");
         return own == null || own.isBlank() ? getConfig().getString("discord-webhook", "") : own;
     }
 
@@ -174,6 +177,9 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
         if (webhook != null) {
             webhook.close();
         }
+        if (flagWebhook != null) {
+            flagWebhook.close();
+        }
         if (digestWebhook != null) {
             digestWebhook.close();
         }
@@ -201,7 +207,7 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
             return;
         }
         getServer().getScheduler().runTaskLater(this, () -> {
-            int pending = ledger.flaggedCount();
+            int pending = ledger.awaitingReview();
             if (pending > 0 && player.isOnline() && player.hasPermission("econguard.alerts")) {
                 messages.send(player, "alerts.join-pending", "count", String.valueOf(pending));
             }

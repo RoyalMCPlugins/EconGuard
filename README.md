@@ -79,7 +79,8 @@ Base command `/econguard`, aliases **`/eg`**, `/econ`.
 
 | Command | |
 |---|---|
-| `/eg flags` | List accounts flagged for review |
+| `/eg flags [open\|reviewing\|abuse]` | List flagged accounts, with who is looking at each |
+| `/eg flags mark <player> <state> [note]` | `reviewing`: you are on it. `abuse`: confirmed, the flag stays until it is cleared. `legit`: a false alarm, which clears the flag. `open`: back to the start |
 | `/eg flags note <player> <text>` | Leave a note on an open flag for the other staff |
 | `/eg flags clear <player> [note]` | Clear a player's flags; who did it, when and the note are kept |
 | `/eg flags clear --all [note]` | Clear everyone's flags |
@@ -104,6 +105,7 @@ Base command `/econguard`, aliases **`/eg`**, `/econ`.
 currency-symbol: "$"        # formatting for alerts only
 notify-staff: true          # ping online econguard.alerts holders
 discord-webhook: ""         # optional; blank = off
+discord-flag-webhook: ""    # flags in a channel of their own; blank uses discord-webhook
 
 storage:
   type: SQLITE              # or MYSQL / MARIADB (fill in the mysql block in config.yml)
@@ -174,8 +176,10 @@ A large payment between two players is reported from both sides but announced on
 ending in `refund` with no counterparty, such as an outbid auction) is the player's own money and counts
 toward neither velocity nor the young-account checks.
 
-Alerts go to the console, to online `econguard.alerts` holders, and to the Discord webhook (alerts in quick succession share one message). Staff with
-the permission are told the pending flag count when they join.
+Alerts go to the console, to online `econguard.alerts` holders, and to the Discord webhook (flags to `discord-flag-webhook` when that is set; alerts in quick succession share one message). Staff with
+the permission are told when they join how many players wait for review; those confirmed as abuse are not counted.
+How cleared flags ended is kept: `/eg flags cleared` shows it for each, and `/eg stats` counts real abuse against
+false alarms.
 
 ## The economy report
 
@@ -351,7 +355,7 @@ Point every server at the same MySQL/MariaDB database and they share one ledger 
 
 - **Upgrade every server together when the ledger format changes.** The version that added item
   transfers moved the ledger to schema 2, the flag history moved it to schema 3, and the shared account ages moved it to schema 4, flag notes and
-  the economy totals moved it to schema 5, and schema 6 gave every table a name of its own. Once one server
+  the economy totals moved it to schema 5, schema 6 gave every table a name of its own, and flag states moved it to schema 7. Once one server
   has started on a new schema, a server still on an older EconGuard refuses to start its storage against that database until it is updated too.
 - **Flags reach every server.** Each server re-reads the flags every `refresh-seconds`, so a player
   flagged on one server is refused on the others (with `block-flagged-trades`) within that time, and

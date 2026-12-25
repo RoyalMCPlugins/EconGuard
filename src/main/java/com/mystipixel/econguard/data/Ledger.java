@@ -42,7 +42,7 @@ public final class Ledger {
 
     public enum Type { SQLITE, MYSQL }
 
-    static final int SCHEMA_VERSION = 6;
+    static final int SCHEMA_VERSION = 7;
 
     /** What a ledger row measures: money that moved, or items that changed hands. */
     public static final String MONEY = "money";
@@ -98,7 +98,7 @@ public final class Ledger {
     // mirror of the flags table, so allowTrade is an O(1) lookup instead of a query inside another plugin's
     // transaction.
     // Replaced whole by refreshFlags; flagChanges counts local edits so a refresh never undoes one.
-    private volatile java.util.Map<UUID, java.util.Set<String>> flaggedCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile java.util.Map<UUID, java.util.Map<String, FlagState>> flaggedCache = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.concurrent.atomic.AtomicLong flagChanges = new java.util.concurrent.atomic.AtomicLong();
 
     private Type type;
@@ -173,6 +173,11 @@ public final class Ledger {
             createAccounts(connection);
             addColumn(connection, "econguard_flags", "note", "VARCHAR(512)");
             addColumn(connection, "econguard_flags", "noted_by", "VARCHAR(64)");
+            addColumn(connection, "econguard_flags", "state", "VARCHAR(16)");
+            addColumn(connection, "econguard_flags", "state_by", "VARCHAR(64)");
+            addColumn(connection, "econguard_flags", "state_at", "BIGINT");
+            addColumn(connection, "econguard_flag_history", "outcome", "VARCHAR(16)");
+            addColumn(connection, "econguard_flag_history", "outcome_by", "VARCHAR(64)");
             EconomyTotals.createTables(connection, mysql());
             addTimeIndex(connection);
         });
@@ -1150,7 +1155,7 @@ public final class Ledger {
         long before = flagChanges.get();
         try {
             // flags first, then clears: a clear that lands between the two reads is then in the clears
-            java.util.Map<UUID, java.util.Set<String>> fresh = readFlags();
+            java.util.Map<UUID, java.util.Map<String, FlagState>> fresh = readFlags();
             java.util.Map<UUID, Long> clears = readClears();
             synchronized (flagChanges) {
                 // clear times before the flags, so no payment sees a player unflagged with the old money
@@ -1165,15 +1170,15 @@ public final class Ledger {
         }
     }
 
-    private java.util.Map<UUID, java.util.Set<String>> readFlags() throws SQLException {
-        java.util.Map<UUID, java.util.Set<String>> flags = new java.util.concurrent.ConcurrentHashMap<>();
+    private java.util.Map<UUID, java.util.Map<String, FlagState>> readFlags() throws SQLException {
+        java.util.Map<UUID, java.util.Map<String, FlagState>> flags = new java.util.concurrent.ConcurrentHashMap<>();
         try (Connection connection = connection();
              Statement statement = connection.createStatement();
-             ResultSet rs = statement.executeQuery("SELECT uuid, type FROM econguard_flags")) {
+             ResultSet rs = statement.executeQuery("SELECT uuid, type, state FROM econguard_flags")) {
             while (rs.next()) {
                 try {
                     flags.computeIfAbsent(UUID.fromString(rs.getString(1)),
-                            id -> java.util.concurrent.ConcurrentHashMap.newKeySet()).add(rs.getString(2));
+                            id -> new java.util.concurrent.ConcurrentHashMap<>()).put(rs.getString(2), state(rs));
                 } catch (IllegalArgumentException ignored) {
                     // a malformed row can't veto anyone; getFlags() will surface it
                 }
@@ -1183,7 +1188,7 @@ public final class Ledger {
     }
 
     // every local change to the mirror goes through here, so a refresh racing it is dropped
-    private void changeFlags(java.util.function.Consumer<java.util.Map<UUID, java.util.Set<String>>> change) {
+    private void changeFlags(java.util.function.Consumer<java.util.Map<UUID, java.util.Map<String, FlagState>>> change) {
         synchronized (flagChanges) {
             flagChanges.incrementAndGet();
             change.accept(flaggedCache);
@@ -1197,17 +1202,29 @@ public final class Ledger {
 
     /** Whether this player holds a flag of this type, from the in-memory mirror. O(1), any thread. */
     public boolean isFlaggedFast(UUID uuid, String type) {
-        java.util.Set<String> types = flaggedCache.get(uuid);
-        return types != null && types.contains(type);
+        java.util.Map<String, FlagState> types = flaggedCache.get(uuid);
+        return types != null && types.containsKey(type);
     }
 
     private void cacheFlag(UUID uuid, String type) {
-        changeFlags(cache -> cache.computeIfAbsent(uuid, id -> java.util.concurrent.ConcurrentHashMap.newKeySet()).add(type));
+        changeFlags(cache -> cache.computeIfAbsent(uuid, id -> new java.util.concurrent.ConcurrentHashMap<>())
+                .putIfAbsent(type, FlagState.OPEN));
     }
 
     /** How many players are currently flagged, from the in-memory mirror. */
     public int flaggedCount() {
         return flaggedCache.size();
+    }
+
+    /** {@link #flaggedCount} without the players whose every flag has been confirmed as abuse. */
+    public int awaitingReview() {
+        int count = 0;
+        for (java.util.Map<String, FlagState> flags : flaggedCache.values()) {
+            if (flags.values().stream().anyMatch(state -> state != FlagState.ABUSE)) {
+                count++;
+            }
+        }
+        return count;
     }
 
     /**
@@ -1291,12 +1308,19 @@ public final class Ledger {
         return notedFlags().stream().map(NotedFlag::flag).toList();
     }
 
-    private static final String FLAG_SELECT = "SELECT uuid, username, type, reason, created_at, note, noted_by FROM econguard_flags";
+    private static final String FLAG_SELECT = "SELECT uuid, username, type, reason, created_at, note,"
+            + " noted_by, state, state_by, state_at FROM econguard_flags";
 
     private static NotedFlag readFlag(ResultSet rs) throws SQLException {
         return new NotedFlag(new Flag(UUID.fromString(rs.getString("uuid")), rs.getString("username"),
                 rs.getString("type"), rs.getString("reason"), rs.getLong("created_at")),
-                rs.getString("note"), rs.getString("noted_by"));
+                rs.getString("note"), rs.getString("noted_by"), state(rs), rs.getString("state_by"), rs.getLong("state_at"));
+    }
+
+    // null on a flag nobody has marked
+    private static FlagState state(ResultSet rs) throws SQLException {
+        FlagState state = FlagState.of(rs.getString("state"));
+        return state == null ? FlagState.OPEN : state;
     }
 
     /** The open flags with their notes, newest first. Blocks on the database. */
@@ -1322,12 +1346,34 @@ public final class Ledger {
         return !clear(uuid, clearedBy, null).isEmpty();
     }
 
-    /** A flag with what staff wrote about it. */
-    public record NotedFlag(Flag flag, String note, String notedBy) {
+    /**
+     * A flag with what staff wrote about it.
+     *
+     * @param stateBy who marked it last, or null
+     * @param stateAt epoch second of that, or 0
+     */
+    public record NotedFlag(Flag flag, String note, String notedBy, FlagState state, String stateBy, long stateAt) {
     }
 
-    /** A flag that was cleared. {@code clearedBy} and {@code note} may be null. */
-    public record ClearedFlag(Flag flag, long clearedAt, String clearedBy, String note) {
+    /** What staff decided about a cleared flag: {@link #LEGIT} or {@link #ABUSE}. */
+    public static final String LEGIT = "legit";
+    public static final String ABUSE = FlagState.ABUSE.id();
+
+    /**
+     * A flag that was cleared. {@code clearedBy} and {@code note} may be null.
+     *
+     * @param outcome   {@link #LEGIT}, {@link #ABUSE} or null when nobody said
+     * @param outcomeBy who decided that, or null
+     */
+    public record ClearedFlag(Flag flag, long clearedAt, String clearedBy, String note, String outcome,
+                              String outcomeBy) {
+    }
+
+    private static ClearedFlag cleared(NotedFlag flag, long now, String by, String note, String outcome) {
+        String staff = fit(by, 64);
+        boolean confirmed = outcome == null && flag.state() == FlagState.ABUSE;
+        return new ClearedFlag(flag.flag(), now, staff, fit(joined(flag.note(), note), 512),
+                confirmed ? ABUSE : outcome, confirmed ? flag.stateBy() : outcome == null ? null : staff);
     }
 
     /**
@@ -1338,6 +1384,11 @@ public final class Ledger {
      * @return the flags that were cleared, empty when there were none or the database failed
      */
     public List<ClearedFlag> clear(UUID uuid, String clearedBy, String note) {
+        return clear(uuid, clearedBy, note, null);
+    }
+
+    /** {@link #clear(UUID, String, String)} with an outcome; null keeps the one a flag was marked with. */
+    public List<ClearedFlag> clear(UUID uuid, String clearedBy, String note, String outcome) {
         long now = Instant.now().getEpochSecond();
         try {
             long[] elsewhere = new long[1];
@@ -1351,9 +1402,7 @@ public final class Ledger {
                     lock.setString(1, uuid.toString());
                     try (ResultSet rs = lock.executeQuery()) {
                         while (rs.next()) {
-                            NotedFlag flag = readFlag(rs);
-                            held.add(new ClearedFlag(flag.flag(), now, fit(clearedBy, 64),
-                                    fit(joined(flag.note(), note), 512)));
+                            held.add(cleared(readFlag(rs), now, clearedBy, note, outcome));
                         }
                     }
                 }
@@ -1405,9 +1454,7 @@ public final class Ledger {
                      ResultSet rs = lock.executeQuery(FLAG_SELECT + tx.dialect().forUpdate())) {
                     while (rs.next()) {
                         try {
-                            NotedFlag flag = readFlag(rs);
-                            held.add(new ClearedFlag(flag.flag(), now, fit(clearedBy, 64),
-                                    fit(joined(flag.note(), note), 512)));
+                            held.add(cleared(readFlag(rs), now, clearedBy, note, null));
                         } catch (IllegalArgumentException ignored) {
                             // a malformed row is deleted with the rest
                         }
@@ -1435,8 +1482,9 @@ public final class Ledger {
 
     private static void saveCleared(Connection connection, List<ClearedFlag> flags) throws SQLException {
         try (PreparedStatement insert = connection.prepareStatement("""
-                INSERT INTO econguard_flag_history (uuid, username, type, reason, raised_at, cleared_at, cleared_by, note)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""")) {
+                INSERT INTO econguard_flag_history (uuid, username, type, reason, raised_at, cleared_at, cleared_by, note,
+                                                    outcome, outcome_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")) {
             for (ClearedFlag cleared : flags) {
                 insert.setString(1, cleared.flag().player().toString());
                 insert.setString(2, cleared.flag().playerName());
@@ -1446,6 +1494,8 @@ public final class Ledger {
                 insert.setLong(6, cleared.clearedAt());
                 insert.setString(7, cleared.clearedBy());
                 insert.setString(8, cleared.note());
+                insert.setString(9, cleared.outcome());
+                insert.setString(10, cleared.outcomeBy());
                 insert.addBatch();
             }
             if (!flags.isEmpty()) {
@@ -1476,12 +1526,73 @@ public final class Ledger {
         }
     }
 
+    /**
+     * Marks every flag of a player, with a note when one is given. Blocks on the database.
+     *
+     * @return the flags as they were before, empty when the player has none, null when the database failed
+     */
+    public List<NotedFlag> markFlags(UUID uuid, FlagState state, String staff, String note) {
+        try {
+            List<NotedFlag> before = db.inTransaction(tx -> {
+                Connection connection = tx.connection();
+                List<NotedFlag> held = new ArrayList<>();
+                try (PreparedStatement lock = connection.prepareStatement(
+                        FLAG_SELECT + " WHERE uuid = ?" + tx.dialect().forUpdate())) {
+                    lock.setString(1, uuid.toString());
+                    try (ResultSet rs = lock.executeQuery()) {
+                        while (rs.next()) {
+                            held.add(readFlag(rs));
+                        }
+                    }
+                }
+                try (PreparedStatement update = connection.prepareStatement("UPDATE econguard_flags"
+                        + " SET state = ?, state_by = ?, state_at = ?, note = COALESCE(?, note),"
+                        + " noted_by = CASE WHEN ? IS NULL THEN noted_by ELSE ? END WHERE uuid = ?")) {
+                    update.setString(1, state.id());
+                    update.setString(2, fit(staff, 64));
+                    update.setLong(3, Instant.now().getEpochSecond());
+                    update.setString(4, fit(note, 512));
+                    update.setString(5, fit(note, 512));
+                    update.setString(6, fit(staff, 64));
+                    update.setString(7, uuid.toString());
+                    update.executeUpdate();
+                }
+                return held;
+            });
+            changeFlags(cache -> cache.computeIfPresent(uuid, (id, flags) -> {
+                before.forEach(flag -> flags.computeIfPresent(flag.flag().type(), (type, old) -> state));
+                return flags;
+            }));
+            return before;
+        } catch (SQLException exception) {
+            plugin.getLogger().severe("Could not mark the flags of " + uuid + ": " + exception.getMessage());
+            return null;
+        }
+    }
+
+    /** How many cleared flags ended with each outcome; the key is "" where nobody said. Blocks. */
+    public java.util.Map<String, Long> outcomes() {
+        java.util.Map<String, Long> out = new java.util.HashMap<>();
+        try (Connection connection = connection();
+             Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery(
+                     "SELECT COALESCE(outcome, ''), COUNT(*) FROM econguard_flag_history GROUP BY COALESCE(outcome, '')")) {
+            while (rs.next()) {
+                out.put(rs.getString(1), rs.getLong(2));
+            }
+        } catch (SQLException exception) {
+            plugin.getLogger().warning("Could not count the cleared flags: " + exception.getMessage());
+        }
+        return out;
+    }
+
     /** Cleared flags of a player, or of everyone when {@code uuid} is null, newest first. Blocks. */
     public List<ClearedFlag> clearedFlags(UUID uuid, int limit) {
         List<ClearedFlag> out = new ArrayList<>();
         try (Connection connection = connection();
              PreparedStatement select = connection.prepareStatement("""
-                SELECT uuid, username, type, reason, raised_at, cleared_at, cleared_by, note FROM econguard_flag_history%s
+                SELECT uuid, username, type, reason, raised_at, cleared_at, cleared_by, note, outcome, outcome_by
+                FROM econguard_flag_history%s
                 ORDER BY cleared_at DESC, id DESC LIMIT ?""".formatted(uuid == null ? "" : " WHERE uuid = ?"))) {
             int index = 1;
             if (uuid != null) {
@@ -1492,7 +1603,7 @@ public final class Ledger {
                 while (rs.next()) {
                     out.add(new ClearedFlag(new Flag(UUID.fromString(rs.getString(1)), rs.getString(2),
                             rs.getString(3), rs.getString(4), rs.getLong(5)), rs.getLong(6), rs.getString(7),
-                            rs.getString(8)));
+                            rs.getString(8), rs.getString(9), rs.getString(10)));
                 }
             }
         } catch (SQLException exception) {

@@ -418,6 +418,47 @@ class SharedLedgerTest {
         }
     }
 
+    private void assertStatesWork(Ledger a, Ledger b) {
+        a.saveFlag(flag("velocity", "x"));
+        a.saveFlag(flag("collusion", "y"));
+        assertTrue(a.markFlags(payer, FlagState.REVIEWING, "Ann", null).isEmpty(), "no flag to mark");
+        assertEquals(FlagState.OPEN, a.markFlags(alt, FlagState.REVIEWING, "Ann", "looking").get(0).state());
+        Ledger.NotedFlag before = b.markFlags(alt, FlagState.ABUSE, "Bob", null).get(0);
+        assertEquals("Ann", before.stateBy());
+        assertEquals("looking", b.notedFlags().get(0).note(), "a mark without a note keeps the last one");
+        assertEquals("Ann", b.notedFlags().get(0).notedBy());
+        a.refreshFlags();
+        assertTrue(a.isFlaggedFast(alt), "a confirmed player stays flagged");
+        assertEquals(1, a.flaggedCount());
+        assertEquals(0, a.awaitingReview());
+
+        assertEquals(2, a.clear(alt, "Cas", "banned").size());
+        Ledger.ClearedFlag cleared = b.clearedFlags(alt, 5).get(0);
+        assertEquals("abuse", cleared.outcome());
+        assertEquals("Bob", cleared.outcomeBy());
+        assertEquals("Cas", cleared.clearedBy());
+
+        a.saveFlag(new Flag(payer, "payer", "velocity", "x", 5));
+        assertEquals(1, a.awaitingReview());
+        a.clear(payer, "Ann", null, Ledger.LEGIT);
+        assertEquals("legit", a.clearedFlags(payer, 5).get(0).outcome());
+        a.saveFlag(new Flag(payer, "payer", "collusion", "x", 5));
+        a.clear(payer, "Ann", null);
+        assertEquals(java.util.Map.of("abuse", 2L, "legit", 1L, "", 1L), a.outcomes());
+    }
+
+    @Test
+    void flagsCarryAStateAndEndWithAnOutcome() {
+        assertStatesWork(sqlite("a"), sqlite("b"));
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "EG_TEST_MYSQL_PORT", matches = "[0-9]+")
+    void onMySqlFlagsCarryAStateAndEndWithAnOutcome() throws Exception {
+        String database = freshDatabase();
+        assertStatesWork(mysql("a", database), mysql("b", database));
+    }
+
     @Test
     void historyRowsCarryTheirTime() {
         Ledger a = sqlite("a");

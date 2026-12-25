@@ -116,7 +116,8 @@ class MessageDefaultsTest {
                 messages.get("alerts.large-transaction", "player", "Steve", "action", "sell", "amount", "$5.00",
                         "source", "auction",
                         "party", messages.get("alerts.large-transaction-party", "counterparty", "Alex")));
-        assertEquals(List.of("&eEconGuard commands:", "&7/econguard flags",
+        assertEquals(List.of("&eEconGuard commands:", "&7/econguard flags [open|reviewing|abuse]",
+                "&7/econguard flags mark <player> <reviewing|legit|abuse|open> [note]",
                 "&7/econguard flags note <player> <text>", "&7/econguard flags clear <player> [note]",
                 "&7/econguard flags cleared [player] [limit]", "&7/econguard history <player> [limit] [filters]",
                 "&7/econguard pair <player> <player> [limit]", "&7/econguard who-paid <player> [days]",
