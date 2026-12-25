@@ -114,7 +114,8 @@ detection:
     threshold: 500000000.0
 
   # One player receiving at least this much from several young accounts together within the window. Each may
-  # only pay a little. Sales of items without a known price count in full. Staff are alerted; nobody is flagged for it. threshold 0 = off.
+  # only pay a little. Sales of items without a known price count in full. Staff are alerted; nobody is
+  # flagged for it. threshold 0 = off.
   many-payers:
     enabled: true
     window-hours: 24
@@ -122,7 +123,8 @@ detection:
     threshold: 50000000.0
 
   # The same kind of item going both ways between two players within the window, while one of them ends up at
-  # least this much richer. Sales only count here with item-transfers.sales on. Staff are alerted; nobody is flagged for it. threshold 0 = off.
+  # least this much richer. Sales only count here with item-transfers.sales on. Staff are alerted; nobody is
+  # flagged for it. threshold 0 = off.
   returned-items:
     enabled: true
     window-hours: 48
