@@ -115,7 +115,7 @@ storage:
 
 database:
   max-rows-per-player: 500  # pruned on startup and daily. 0 = unlimited
-
+  separate-sources: [pay, trade, auction]  # these keep that many rows each, next to the rest
   retention-days: 0         # also remove rows older than this; 0 = no age limit
 
 economy:
@@ -140,6 +140,15 @@ detection:
     enabled: true
     window-minutes: 60
     threshold: 500000000.0
+  many-payers:              # alert only
+    enabled: true
+    window-hours: 24
+    payers: 4
+    threshold: 50000000.0
+  returned-items:           # alert only
+    enabled: true
+    window-hours: 48
+    threshold: 50000000.0
 ```
 
 All chat text (command output, staff alerts and the flag reasons shown in alerts) is in `messages.yml`. A key missing from your copy uses the plugin's built-in default.
@@ -150,7 +159,7 @@ stops the plugin at startup with the line to fix, and on `/eg reload` the values
 
 ## The detection signals
 
-**The `young-account` gate is the core idea.** Two of the four signals only fire on *young* accounts,
+**The `young-account` gate is the core idea.** Several of the signals only fire on *young* accounts,
 and that's deliberate: a veteran who legitimately sells a lucky drop for 200M is not suspicious, and
 flagging them is how an anti-abuse system trains staff to ignore it. What *is* suspicious is **wealth
 arriving with no time invested** — that's the actual RMT fingerprint, and the one thing a buyer can't
@@ -167,6 +176,8 @@ time played on all of them, so a long-time player's first visit to a second serv
 | **Young incoming transfer** | a young account *receives* ≥ `young-incoming-transfer` in one go | young only |
 | **Velocity** | a young account gains ≥ `threshold` incoming within `window-minutes` | young only |
 | **Counterparty correlation** | the same payer funds the same receiver ≥ `threshold` within `window-minutes` — **both** are flagged | **all ages** |
+| **Many payers** | at least `payers` young accounts give one player ≥ `threshold` together within `window-hours` | young payers; alert only |
+| **Returned items** | the same item goes both ways between two players within `window-hours` while one gains ≥ `threshold` in money | all ages; alert only |
 
 Counterparty correlation deliberately ignores account age: it catches the *ring*, and the seller in an
 RMT ring is usually an established account. That's what a per-plugin anti-abuse layer structurally
@@ -261,7 +272,8 @@ items, and checks the player who came out ahead as if they had been paid the dif
 `EconGuard.recordTrade(...)`.
 
 **What an item is worth** comes from the `item-values` table in `config.yml` first, then from
-RoyalBazaar's current price when the bazaar lists that exact item. Anything else is *unpriced*:
+RoyalBazaar's current price when the bazaar lists that exact item, held within `bazaar-price-swing` of the item's
+base price there. Anything else is *unpriced*:
 enchanted, renamed or damaged gear, filled shulkers and custom items nobody listed are never guessed at. An unpriced item
 adds nothing to the value, a player who paid with unpriced items is not counted as ahead, and a young
 account that is handed several unpriced stacks without giving items back raises an alert for staff
@@ -332,7 +344,7 @@ Add it as a `provided` dependency and `softdepend: [EconGuard]` in your `plugin.
 
 SQLite (`econguard.db`). The main tables are the money ledger, the flag list and the history of cleared
 flags (who cleared which flag, and when), with the economy totals per day beside them. Writes are async; the ledger
-is pruned to `max-rows-per-player` (and to `retention-days`, when set) on startup and once a day so it can't grow unbounded on a long-lived server.
+is pruned to `max-rows-per-player`, counted apart for each of the `separate-sources` (and to `retention-days`, when set) on startup and once a day so it can't grow unbounded on a long-lived server.
 
 Every table starts with `econguard_`, so EconGuard can share a database with other plugins. Before schema 6 the
 ledger, the flags and their history were called `ledger`, `flags` and `flag_history`; the first start of a newer

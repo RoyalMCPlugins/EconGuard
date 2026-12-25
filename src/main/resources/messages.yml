@@ -156,6 +156,10 @@ alerts:
   # Those may be worth the difference or worth nothing, so it is an alert, not a flag. From
   # detection.large-transaction, or detection.young-incoming-transfer for a young account.
   unpriced-payment: "&c[EconGuard] &e%player% &7came out &f%amount% &7ahead of &f%counterparty% &7via %source%, not counting &f%count% &7unpriced item stack(s) they gave. Review: &f/econguard pair %player% %counterparty%"
+  # detection.many-payers: %count% young accounts gave this player %amount% together.
+  many-payers: "&c[EconGuard] &e%player% &7was given &f%amount% &7by &f%count% &7new accounts within %hours%h. Review: &f/econguard who-paid %player%"
+  # detection.returned-items: %item% went both ways between them while %player% gained %amount%.
+  returned-items: "&c[EconGuard] &e%player% &7gained &f%amount% &7from &f%counterparty% &7within %hours%h while &f%item% &7went both ways between them. Review: &f/econguard pair %player% %counterparty%"
   # Only with detection.item-transfers.count-as-money off: a trade left %player% this far ahead in item value.
   item-gain: "&c[EconGuard] &e%player% &7came out &f%amount% &7ahead in items from &f%counterparty% &7via %source%"
   # %reason% is one of the reasons below.

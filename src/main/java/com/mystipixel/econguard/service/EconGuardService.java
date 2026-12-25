@@ -88,6 +88,9 @@ public final class EconGuardService implements EconGuardAPI {
         }
         try {
             recordTrade(trade);
+            if (Bukkit.isPrimaryThread()) {
+                monitor.dealt(trade.first(), trade.firstName(), trade.second(), trade.secondName());
+            }
         } catch (Throwable throwable) {
             plugin.getLogger().warning("EconGuard could not record a trade between " + trade.first() + " and "
                     + trade.second() + ": " + throwable.getMessage());
@@ -120,6 +123,7 @@ public final class EconGuardService implements EconGuardAPI {
             MoneyEvent received = writeItems(seller, sellerName, buyer, buyerName, bought.source(), bought.describe(),
                     worth, null, counting ? gain : 0);
             checkGain(received, gain, counting);
+            monitor.dealt(buyer, buyerName, seller, sellerName);
         } catch (Throwable throwable) {
             plugin.getLogger().warning("EconGuard could not record a purchase by " + buyer + ": "
                     + throwable.getMessage());
@@ -146,6 +150,7 @@ public final class EconGuardService implements EconGuardAPI {
             }
             ItemWorth worth = prices.worth(ItemTransfer.of(null, null, null, null, null, sold).items());
             recordCoins(income, TradeMath.saleGain(income.amount(), worth, saleGap()), worth.value());
+            monitor.dealt(income.player(), income.playerName(), income.counterparty(), income.counterpartyName());
         } catch (Throwable throwable) {
             plugin.getLogger().warning("EconGuard could not record a sale by " + income.player() + ": "
                     + throwable.getMessage());

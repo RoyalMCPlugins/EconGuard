@@ -91,6 +91,7 @@ public final class AbuseMonitor {
     // Cross-server window checks: a few threads and a bounded queue, so a burst of payments can't start a
     // thread or a query each. A check dropped when the queue is full runs again with the next payment.
     private final java.util.concurrent.Executor checks;
+    private final PatternChecks patterns;
     private final Set<String> checking = ConcurrentHashMap.newKeySet();
 
     public AbuseMonitor(JavaPlugin plugin, Ledger ledger, Alerter alerter, MessageManager messages) {
@@ -110,6 +111,11 @@ public final class AbuseMonitor {
         this.messages = messages;
         this.clock = clock;
         this.checks = checks;
+        this.patterns = new PatternChecks(plugin, ledger, alerter, messages, clock, checks,
+                (player, then) -> withAge(player, () -> {
+                    AccountAge age = knownAge(player);
+                    then.accept(age != null && isYoung(age));
+                }));
     }
 
     private static java.util.concurrent.ThreadPoolExecutor checkPool() {
@@ -154,6 +160,7 @@ public final class AbuseMonitor {
         }
         // Guessing "young" for an age that is not known yet flagged veterans whose auction sold while they
         // were away, so the checks wait until it has been read.
+        patterns.paid(event);
         withAge(event.player(), () -> incomingChecks(event, now, symbol, isYoung(knownAge(event.player()))));
     }
 
@@ -214,6 +221,11 @@ public final class AbuseMonitor {
     static boolean isRefund(MoneyEvent event) {
         return event.incoming() && !event.hasCounterparty() && event.action() != null
                 && event.action().toLowerCase(java.util.Locale.ROOT).endsWith("refund");
+    }
+
+    /** Two players finished a trade or a sale with each other. Call once its rows are recorded. */
+    public void dealt(UUID a, String aName, UUID b, String bName) {
+        patterns.dealt(a, aName, b, bName);
     }
 
     /** Announces a large gain in item value where item value is kept out of the money checks. */
@@ -394,6 +406,7 @@ public final class AbuseMonitor {
         long pairSeconds = Math.max(1L, plugin.getConfig().getLong("detection.counterparty.window-minutes", 60L)) * 60L;
         pruneStale(velocityWindows, now, velocitySeconds);
         pruneStale(pairWindows, now, pairSeconds);
+        patterns.sweep();
         long cooldown = plugin.getConfig().getLong("detection.large-transaction-cooldown-seconds", 0L);
         lastLargeAlert.values().removeIf(last -> now - last >= cooldown);
         largeAlerts.values().removeIf(alert -> now - alert.time() > SAME_TRANSFER_SECONDS);

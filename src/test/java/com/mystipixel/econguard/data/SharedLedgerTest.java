@@ -470,6 +470,21 @@ class SharedLedgerTest {
     }
 
     @Test
+    void separateSourcesKeepRowsOfTheirOwn() {
+        Ledger a = sqlite("a");
+        for (int i = 1; i <= 3; i++) {
+            a.record(MoneyEvent.builder(alt, "alt").source("Pay").action("pay").amount(i).incoming(true).build());
+        }
+        for (int i = 11; i <= 16; i++) {
+            a.record(MoneyEvent.builder(alt, "alt").source(i % 2 == 0 ? "bazaar" : "bank").amount(i).build());
+        }
+        assertEquals(5, a.prune(2, 0, List.of("pay", "trade")));
+        assertEquals(List.of(16.0, 15.0, 3.0, 2.0), a.recent(alt, 20).stream().map(MoneyEvent::amount).toList());
+        assertEquals(0, a.prune(0, 0, List.of("pay")), "0 keeps everything, whatever is counted apart");
+        assertEquals(2, a.prune(2));
+    }
+
+    @Test
     void pruningSkipsFlaggedPlayers() {
         Ledger a = sqlite("a");
         for (int i = 0; i < 5; i++) {
