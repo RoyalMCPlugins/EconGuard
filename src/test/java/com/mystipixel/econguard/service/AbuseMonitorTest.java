@@ -124,7 +124,7 @@ class AbuseMonitorTest {
         monitor.analyze(transfer(500));
 
         assertTrue(ledger.isFlaggedFast(alt));
-        verify(alerter, times(2)).alert(contains("FLAGGED"));
+        verify(alerter, times(2)).flagged(contains("FLAGGED"));
     }
 
     @Test
@@ -213,7 +213,7 @@ class AbuseMonitorTest {
         assertTrue(ledger.clearFlag(alt, "Moderator"));
         assertTrue(ledger.clearedAt(alt) > 0);
         try (var c = java.sql.DriverManager.getConnection("jdbc:sqlite:" + folder.resolve("econguard.db"));
-             var st = c.prepareStatement("SELECT type, cleared_by, raised_at FROM flag_history WHERE uuid = ?")) {
+             var st = c.prepareStatement("SELECT type, cleared_by, raised_at FROM econguard_flag_history WHERE uuid = ?")) {
             st.setString(1, alt.toString());
             var rs = st.executeQuery();
             assertTrue(rs.next());
@@ -232,7 +232,7 @@ class AbuseMonitorTest {
         List<Flag> flags = ledger.getFlags();
         assertEquals(4, flags.size(), "young-incoming, velocity and collusion for both sides");
         for (Flag flag : flags) {
-            verify(alerter).alert("&4[EconGuard] FLAGGED &e" + flag.playerName() + " &7- " + flag.reason()
+            verify(alerter).flagged("&4[EconGuard] FLAGGED &e" + flag.playerName() + " &7- " + flag.reason()
                     + ". &7Review: &f/econguard history " + flag.playerName());
         }
         assertTrue(flags.stream().anyMatch(f -> f.reason().equals("New account received $500.00 from payer via bank")));
@@ -256,7 +256,7 @@ class AbuseMonitorTest {
         monitor.analyze(transfer(500));
         monitor.analyze(transfer(500));
 
-        verify(alerter, times(1)).alert(contains("FLAGGED"));
+        verify(alerter, times(1)).flagged(contains("FLAGGED"));
     }
 
     @Test
@@ -281,7 +281,7 @@ class AbuseMonitorTest {
         flaky.analyze(transfer(500));
 
         verify(failing, times(2)).saveFlag(any(), anyLong());
-        verify(alerter, times(1)).alert(contains("FLAGGED"));
+        verify(alerter, times(1)).flagged(contains("FLAGGED"));
     }
 
     @Test
@@ -291,7 +291,7 @@ class AbuseMonitorTest {
         new AbuseMonitor(plugin, shared, alerter, messages).analyze(transfer(500));
 
         verify(shared).saveFlag(any(), anyLong());
-        verify(alerter, never()).alert(contains("FLAGGED"));
+        verify(alerter, never()).flagged(contains("FLAGGED"));
     }
 
     @Test
@@ -328,10 +328,10 @@ class AbuseMonitorTest {
              Statement st = c.createStatement()) {
             // an install from before the schema version table
             st.executeUpdate("DROP TABLE econguard_schema_version");
-            st.executeUpdate("DROP TABLE flags");
-            st.executeUpdate("CREATE TABLE flags (uuid TEXT PRIMARY KEY, username TEXT, type TEXT NOT NULL,"
+            st.executeUpdate("DROP TABLE econguard_flags");
+            st.executeUpdate("CREATE TABLE econguard_flags (uuid TEXT PRIMARY KEY, username TEXT, type TEXT NOT NULL,"
                     + " reason TEXT NOT NULL, created_at INTEGER NOT NULL)");
-            st.executeUpdate("INSERT INTO flags VALUES ('" + alt + "', 'alt', 'velocity', 'old', 1)");
+            st.executeUpdate("INSERT INTO econguard_flags VALUES ('" + alt + "', 'alt', 'velocity', 'old', 1)");
         }
         ledger = new Ledger(plugin);
         assertTrue(ledger.connect());
@@ -403,6 +403,7 @@ class AbuseMonitorTest {
 
     @Test
     void anOfflineVeteranWhoseAgeIsNotCachedIsNeverFlaggedYoung() {
+        config.set("detection.many-payers.enabled", false); // it looks up the payer as well
         OfflinePlayer offline = account(OfflinePlayer.class, 30, 500);
         goOffline();
         bukkit.when(() -> Bukkit.getOfflinePlayer(alt)).thenReturn(offline);
@@ -424,7 +425,7 @@ class AbuseMonitorTest {
         queued.forEach(Runnable::run);
 
         assertFalse(ledger.isFlaggedFast(alt));
-        verify(alerter, never()).alert(contains("FLAGGED"));
+        verify(alerter, never()).flagged(contains("FLAGGED"));
     }
 
     @Test
@@ -615,6 +616,109 @@ class AbuseMonitorTest {
         verify(alerter, times(1)).alert(anyString());
         monitor.analyze(transfer(900));
         verify(alerter, times(2)).alert(anyString());
+    }
+
+    // an offline account that joined so many days ago and played that long
+    private UUID account(int daysAgo, int hoursPlayed) {
+        UUID id = UUID.randomUUID();
+        OfflinePlayer player = mock(OfflinePlayer.class);
+        when(player.getFirstPlayed()).thenReturn(clock.millis() - daysAgo * 86_400_000L);
+        when(player.getStatistic(Statistic.PLAY_ONE_MINUTE)).thenReturn(hoursPlayed * 3600 * 20);
+        bukkit.when(() -> Bukkit.getOfflinePlayer(id)).thenReturn(player);
+        return id;
+    }
+
+    private void give(UUID from, UUID to, double amount) {
+        MoneyEvent event = MoneyEvent.builder(to, "main").source("pay").action("pay").amount(amount).incoming(true)
+                .counterparty(from, "from").build();
+        ledger.record(event);
+        monitor.analyze(event);
+    }
+
+    @Test
+    void severalYoungAccountsPayingOnePlayerAreAnnouncedOnce() {
+        config.set("detection.many-payers.payers", 3);
+        config.set("detection.many-payers.threshold", 100.0);
+        UUID main = account(400, 900);
+        give(account(400, 900), main, 5_000);
+        give(account(0, 1), main, 40);
+        UUID second = account(0, 1);
+        give(second, main, 40);
+        give(second, main, 40);
+        verify(alerter, never()).alert(anyString());
+        give(account(0, 1), main, 40);
+        verify(alerter, times(1)).alert(contains("$160.00 &7from &f3 &7new accounts"));
+        give(account(0, 1), main, 40);
+        verify(alerter, times(1)).alert(anyString());
+        assertTrue(ledger.getFlags().isEmpty(), "an alert, never a flag");
+    }
+
+    @Test
+    void anItemGoingBackAndForthWhileMoneyStaysIsAnnouncedOnce() {
+        config.set("detection.returned-items.threshold", 100.0);
+        UUID a = account(400, 900);
+        UUID b = account(400, 900);
+        items(a, b, "1x ELYTRA");
+        money(a, b, 500);
+        monitor.dealt(a, "ann", b, "bob");
+        verify(alerter, never()).alert(anyString());
+        items(b, a, "2x STONE, 1x ELYTRA");
+        money(b, a, 450);
+        monitor.dealt(b, "bob", a, "ann");
+        verify(alerter, never()).alert(anyString());
+        money(a, b, 60);
+        monitor.dealt(b, "bob", a, "ann");
+        monitor.dealt(a, "ann", b, "bob");
+        verify(alerter, times(1)).alert(contains("&eann &7gained &f$110.00 &7from &fbob"));
+    }
+
+    // items from one player to another, and money received by one from the other
+    private void items(UUID from, UUID to, String text) {
+        EconGuardService.itemRows(from, "from", to, "to", "trade", text, null, null, 0)
+                .forEach(row -> ledger.record(row, Ledger.ITEMS));
+    }
+
+    private void money(UUID to, UUID from, double amount) {
+        ledger.record(MoneyEvent.builder(to, "to").source("auction").action("sale").amount(amount).incoming(true)
+                .counterparty(from, "from").build());
+    }
+
+    @Test
+    void itemTextIsComparedByKind() {
+        assertEquals(java.util.Set.of("diamond", "elytra", "shulker_box", "stone"), PatternChecks.items(
+                "12x DIAMOND, 1x ELYTRA \"Doom, 3x STICK\" {UNBREAKING 3}, 1x SHULKER_BOX [contains: 3x STONE, 2x DIAMOND]"));
+        assertEquals(java.util.Set.of("dragon sword"), PatternChecks.items("Dragon Sword"));
+        assertTrue(PatternChecks.items(null).isEmpty());
+    }
+
+    @Test
+    void anAnnouncementIsMadeOncePerWindowAcrossServers() {
+        assertTrue(ledger.claimAlert("k", 1_000, 500));
+        assertFalse(ledger.claimAlert("k", 1_100, 600), "announced at 1000, inside the window");
+        assertTrue(ledger.claimAlert("k", 2_000, 1_001));
+        assertFalse(ledger.claimAlert("k", 2_000, 2_000));
+    }
+
+    @Test
+    void aDealThatOnlyLooksFairByTheMarketPriceIsAnnounced() {
+        config.set("detection.large-transaction", 100.0);
+        UUID a = account(400, 900);
+        monitor.movedPrice(a, "ann", "bob", "trade", 0, 99);
+        monitor.movedPrice(a, "ann", "bob", "trade", 150, 200);
+        verify(alerter, never()).alert(anyString());
+        monitor.movedPrice(a, "ann", "bob", "trade", 0, 100);
+        verify(alerter, times(1)).alert(contains("$100.00 &7ahead of &fbob"));
+        assertTrue(ledger.getFlags().isEmpty());
+    }
+
+    @Test
+    void aBazaarPriceIsHeldNearItsBase() {
+        assertEquals(150.0, ItemPrices.near(1_000, 100, 0.5));
+        assertEquals(50.0, ItemPrices.near(1, 100, 0.5));
+        assertEquals(120.0, ItemPrices.near(120, 100, 0.5));
+        assertEquals(100.0, ItemPrices.near(120, 100, 0));
+        assertEquals(120.0, ItemPrices.near(120, Double.NaN, 0.5), "a RoyalBazaar without base prices");
+        assertTrue(Double.isNaN(ItemPrices.near(0, 100, 0.5)));
     }
 
     @Test

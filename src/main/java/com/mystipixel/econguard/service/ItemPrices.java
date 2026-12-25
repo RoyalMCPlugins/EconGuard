@@ -31,6 +31,15 @@ public final class ItemPrices implements ItemValuer {
 
     @Override
     public double unitValue(ItemStack stack) {
+        return value(stack, false);
+    }
+
+    @Override
+    public double steadyValue(ItemStack stack) {
+        return value(stack, true);
+    }
+
+    private double value(ItemStack stack, boolean steady) {
         if (stack == null || stack.getType().isAir()) {
             return Double.NaN;
         }
@@ -39,15 +48,15 @@ public final class ItemPrices implements ItemValuer {
         if (custom != null) {
             // a custom item is worth what its own id says, never what its base material is
             double listed = listed(table, custom);
-            return Double.isFinite(listed) ? listed : bazaar(stack);
+            return Double.isFinite(listed) ? listed : bazaar(stack, steady);
         }
         // exactly the plain item, or RoyalItems' dressing of it; anything renamed, enchanted, damaged, trimmed,
         // filled or tagged by another plugin is a different thing
         if (!royalItems.isPlain(stack)) {
-            return bazaar(stack);
+            return bazaar(stack, steady);
         }
         double listed = listed(table, stack.getType().name());
-        return Double.isFinite(listed) ? listed : bazaar(stack);
+        return Double.isFinite(listed) ? listed : bazaar(stack, steady);
     }
 
     // keys are matched without regard to case or a minecraft: prefix
@@ -97,7 +106,7 @@ public final class ItemPrices implements ItemValuer {
 
     // RoyalBazaar's mid price for the listing that sells this exact item. It matches the way its own
     // sell does, so an enchanted or renamed item is not mistaken for the plain one.
-    private double bazaar(ItemStack stack) {
+    private double bazaar(ItemStack stack, boolean steady) {
         if (!plugin.getConfig().getBoolean("detection.item-transfers.bazaar-prices", true)
                 || !Bukkit.isPrimaryThread()) {
             return Double.NaN;
@@ -119,7 +128,11 @@ public final class ItemPrices implements ItemValuer {
                 return Double.NaN;
             }
             double price = ((Number) listing.getClass().getMethod("price").invoke(listing)).doubleValue();
-            return price > 0 && Double.isFinite(price) ? price : Double.NaN;
+            if (!steady) {
+                return price > 0 && Double.isFinite(price) ? price : Double.NaN;
+            }
+            return near(price, base(listing),
+                    plugin.getConfig().getDouble("detection.item-transfers.bazaar-price-swing", 0.5));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError failed) {
             if (!bazaarWarned) {
                 bazaarWarned = true;
@@ -127,6 +140,30 @@ public final class ItemPrices implements ItemValuer {
             }
             return Double.NaN;
         }
+    }
+
+    // the price the owner gave the item; NaN on a RoyalBazaar that does not tell
+    private static double base(Object listing) throws ReflectiveOperationException {
+        try {
+            return ((Number) listing.getClass().getMethod("base").invoke(listing)).doubleValue();
+        } catch (NoSuchMethodException older) {
+            return Double.NaN;
+        }
+    }
+
+    /**
+     * The current price, held within {@code swing} of the base price (0.5: from half to one and a half times
+     * it). NaN when there is no usable price.
+     */
+    static double near(double price, double base, double swing) {
+        if (!(price > 0) || !Double.isFinite(price)) {
+            return Double.NaN;
+        }
+        if (!(base > 0) || !Double.isFinite(base) || Double.isNaN(swing)) {
+            return price;
+        }
+        double room = Math.max(0, swing);
+        return Math.max(base * Math.max(0, 1 - room), Math.min(base * (1 + room), price));
     }
 
     private static Object service(String className) {

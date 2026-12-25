@@ -54,6 +54,19 @@ public final class ConfigValidator {
         if (!(gap > 0 && gap <= 1)) {
             warn("detection.item-transfers.sale-gap must be above 0 and at most 1; 0.5 is used instead.");
         }
+        if (config.getBoolean("linked-accounts.enabled", false) && config.getInt("linked-accounts.days", 30) < 1) {
+            warn("linked-accounts.days is below 1; 1 is used instead.");
+        }
+        double swing = config.getDouble("detection.item-transfers.bazaar-price-swing", 0.5);
+        if (!(swing >= 0)) {
+            warn("detection.item-transfers.bazaar-price-swing must be 0 or more, so it "
+                    + (swing < 0 ? "counts as 0." : "is ignored."));
+        }
+        warnIfNegative("detection.many-payers.threshold", config.getDouble("detection.many-payers.threshold", 50_000_000.0));
+        warnIfNegative("detection.returned-items.threshold", config.getDouble("detection.returned-items.threshold", 50_000_000.0));
+        if (config.getInt("detection.many-payers.payers", 4) < 2) {
+            warn("detection.many-payers.payers is below 2; 2 is used instead.");
+        }
         org.bukkit.configuration.ConfigurationSection values = config.getConfigurationSection("item-values");
         if (values != null) {
             for (String key : values.getKeys(false)) {
@@ -63,9 +76,11 @@ public final class ConfigValidator {
             }
         }
 
-        String webhook = config.getString("discord-webhook", "");
-        if (webhook != null && !webhook.isBlank() && !webhook.startsWith("http")) {
-            warn("discord-webhook does not look like a URL (should start with https://).");
+        for (String setting : new String[]{"discord-webhook", "discord-flag-webhook", "economy.digest-webhook"}) {
+            String webhook = config.getString(setting, "");
+            if (webhook != null && !webhook.isBlank() && !webhook.startsWith("http")) {
+                warn(setting + " does not look like a URL (should start with https://).");
+            }
         }
     }
 

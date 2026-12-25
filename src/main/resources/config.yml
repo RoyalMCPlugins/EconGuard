@@ -10,6 +10,9 @@ notify-staff: true
 # Optional Discord webhook for alerts and flags. Leave blank to disable.
 discord-webhook: ""
 
+# Webhook for flags alone, so they get a channel of their own. Blank sends them to discord-webhook.
+discord-flag-webhook: ""
+
 # Built-in reporters for plugins that move money without telling EconGuard.
 integrations:
   # EssentialsX /pay: record both sides of every player-to-player payment. Ignored without EssentialsX.
@@ -39,6 +42,9 @@ storage:
 database:
   # Keep at most this many ledger rows per player (pruned on startup and daily). 0 = unlimited.
   max-rows-per-player: 500
+  # Sources (as shown in /econguard history) that are counted on their own: a player keeps that many rows of
+  # each of these, and as many of everything else together. [] = count everything together.
+  separate-sources: [pay, trade, auction]
   # Also remove rows older than this many days. Flagged players' rows are kept. 0 = no age limit.
   retention-days: 0
 
@@ -63,6 +69,17 @@ economy:
 young-account:
   max-age-days: 3          # account first joined within this many days counts as young
   max-playtime-hours: 10   # OR online playtime below this many hours counts as young
+
+# Remembers which accounts join from the same connection, for /econguard alts and for plugins that ask (such as
+# RoyalMayors for its elections). Off by default. An address is never stored, only a keyed hash of it with
+# the account and the time; the key is in address-key.txt. Servers sharing a database need the same file.
+# People in one home share a connection, so this shows who may belong together, never who cheats.
+linked-accounts:
+  enabled: false
+  # Delete a record this many days after the account was last on that connection.
+  days: 30
+  # A connection with more accounts than this is a school or shared network and links nobody.
+  max-accounts-per-address: 10
 
 # Enforcement. Detection only ever raises flags; this decides what a flag DOES.
 enforcement:
@@ -96,6 +113,23 @@ detection:
     window-minutes: 60
     threshold: 500000000.0
 
+  # One player receiving at least this much from several young accounts together within the window. Each may
+  # only pay a little. Sales of items without a known price count in full. Staff are alerted; nobody is
+  # flagged for it. threshold 0 = off.
+  many-payers:
+    enabled: true
+    window-hours: 24
+    payers: 4
+    threshold: 50000000.0
+
+  # The same kind of item going both ways between two players within the window, while one of them ends up at
+  # least this much richer. Sales only count here with item-transfers.sales on. Staff are alerted; nobody is
+  # flagged for it. threshold 0 = off.
+  returned-items:
+    enabled: true
+    window-hours: 48
+    threshold: 50000000.0
+
   # Items that change hands in a trade. Each side's items are valued, and the player who came out ahead
   # is checked as if they had been paid the difference.
   item-transfers:
@@ -117,6 +151,10 @@ detection:
     sale-gap: 0.5
     # Use RoyalBazaar's current price for items it lists, after the item-values table below.
     bazaar-prices: true
+    # Staff are alerted when a trade or sale worth detection.large-transaction or more only looks fair because
+    # RoyalBazaar's price is this far from the item's base price. 0.5: below half or above one and a half times
+    # the base price. Nobody is flagged for it.
+    bazaar-price-swing: 0.5
     # A young account receiving this many item stacks that have no price, without giving any items back,
     # raises an alert (never a flag) that says what it paid. 0 = off.
     unvalued-alert: 3

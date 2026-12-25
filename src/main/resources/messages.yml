@@ -1,4 +1,4 @@
-# EconGuard messages. Colour codes use &. Placeholders look like %player%.
+# EconGuard messages. Colour codes use & (and &#RRGGBB). Placeholders look like %player%.
 # A key missing from this file falls back to the plugin's built-in default.
 # Set a chat line to "" to hide it.
 
@@ -15,16 +15,27 @@ days-out-of-range: "&cDays must be a number from 1 to %max%."
 # /econguard with no or an unknown subcommand.
 help:
   - "&eEconGuard commands:"
-  - "&7/econguard flags"
+  - "&7/econguard flags [open|reviewing|abuse]"
+  - "&7/econguard flags mark <player> <reviewing|legit|abuse|open> [note]"
   - "&7/econguard flags note <player> <text>"
   - "&7/econguard flags clear <player> [note]"
   - "&7/econguard flags cleared [player] [limit]"
   - "&7/econguard history <player> [limit] [filters]"
   - "&7/econguard pair <player> <player> [limit]"
   - "&7/econguard who-paid <player> [days]"
+  - "&7/econguard alts <player>"
   - "&7/econguard economy [days]"
   - "&7/econguard stats"
   - "&7/econguard reload"
+
+# /econguard alts, with linked-accounts on in config.yml.
+alts:
+  usage: "&cUsage: /econguard alts <player>"
+  disabled: "&eLinked accounts are off. Turn on linked-accounts in config.yml to use this."
+  failed: "&cThe linked accounts could not be read; see the console."
+  empty: "&eNo other accounts share a connection with %player%."
+  header: "&eAccounts on the same connection as %player% in the last %days% days (%count%), family members included:"
+  line: "&7- &f%account% &8(last seen %time%)"
 
 flags:
   cleared-one: "&aCleared flag for %player%."
@@ -40,12 +51,30 @@ flags:
   note-line: "&8    %staff%: &f%note%"
   note-usage: "&cUsage: /econguard flags note <player> <text>"
   noted: "&aNote saved on %player%'s flag."
+  # /econguard flags mark. The words shown for each state; the command always takes the English ones.
+  states:
+    open: "open"
+    reviewing: "&ebeing reviewed"
+    abuse: "&cabuse"
+    legit: "&alegit"
+  # Under a flag that is being reviewed or was confirmed as abuse.
+  state-line: "&8    %state% &8(%staff%, %minutes%m ago)"
+  none-marked: "&eNo flags marked %state%&e."
+  mark-usage: "&cUsage: /econguard flags mark <player> <reviewing|legit|abuse|open> [note]"
+  mark-failed: "&cThe flag could not be marked; see the console."
+  marked: "&aMarked %player%'s flag as %state%&a."
+  marked-legit: "&aMarked %player% as legit and cleared their flag."
+  # After taking over a flag somebody else was reviewing.
+  was-reviewing: "&eNote: %staff% was already reviewing %player%."
   # /econguard flags cleared
   none-cleared: "&eNo cleared flags on record."
   cleared-header: "&eCleared flags (%count%, newest first):"
-  # %raised% is when the flag was raised. %note% is cleared-note below, or empty.
+  # %raised% is when the flag was raised. %note% is cleared-outcome and
+  # cleared-note below, or empty.
   cleared-line: "&8%time% &7%staff% cleared &e%player% &8[%type%] &7%reason% &8(raised %raised%)%note%"
   cleared-note: " &7Note: &f%note%"
+  cleared-outcome: " &7as %outcome%"
+  cleared-outcome-by: " &7as %outcome% &7(marked by %staff%)"
 
 history:
   usage: "&cUsage: /econguard history <player> [limit] [page:2] [source:bank] [since:7d] [min:1000] [with:Player]"
@@ -118,6 +147,8 @@ stats:
   ledger-rows-unknown: "?"
   pending-flags: "&7  Pending flags: &f%count%"
   type-line: "&8    - %type%: &f%count%"
+  # How the cleared flags ended. %other% were cleared without saying.
+  outcomes: "&7  Cleared flags: &f%abuse% &7abuse, &f%legit% &7legit, &f%other% &7not marked"
 
 # Sent to online players with econguard.alerts (and logged to the console and the webhook without colours).
 alerts:
@@ -135,6 +166,12 @@ alerts:
   # Those may be worth the difference or worth nothing, so it is an alert, not a flag. From
   # detection.large-transaction, or detection.young-incoming-transfer for a young account.
   unpriced-payment: "&c[EconGuard] &e%player% &7came out &f%amount% &7ahead of &f%counterparty% &7via %source%, not counting &f%count% &7unpriced item stack(s) they gave. Review: &f/econguard pair %player% %counterparty%"
+  # detection.many-payers: %count% young accounts paid this player %amount% together.
+  many-payers: "&c[EconGuard] &e%player% &7received &f%amount% &7from &f%count% &7new accounts within %hours%h. Review: &f/econguard who-paid %player%"
+  # detection.returned-items: %item% went both ways between them while %player% gained %amount%.
+  returned-items: "&c[EconGuard] &e%player% &7gained &f%amount% &7from &f%counterparty% &7within %hours%h while &f%item% &7went both ways between them. Review: &f/econguard pair %player% %counterparty%"
+  # The deal only looks fair because RoyalBazaar's price is far from the item's base price.
+  moved-price: "&c[EconGuard] &e%player% &7came out &f%amount% &7ahead of &f%counterparty% &7(%source%) by the item's base price, while the bazaar price is far from it. Review: &f/econguard history %player%"
   # Only with detection.item-transfers.count-as-money off: a trade left %player% this far ahead in item value.
   item-gain: "&c[EconGuard] &e%player% &7came out &f%amount% &7ahead in items from &f%counterparty% &7via %source%"
   # %reason% is one of the reasons below.

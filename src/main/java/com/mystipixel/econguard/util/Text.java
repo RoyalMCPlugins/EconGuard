@@ -1,5 +1,6 @@
 package com.mystipixel.econguard.util;
 
+import com.mystipixel.royalcommon.text.Colors;
 import org.bukkit.ChatColor;
 
 import java.text.DecimalFormat;
@@ -15,8 +16,7 @@ public final class Text {
     }
 
     public static String color(String text) {
-        return ChatColor.translateAlternateColorCodes('&', text == null ? "" : text)
-                .replace(LITERAL_AMPERSAND, '&');
+        return Colors.legacy(text).replace(LITERAL_AMPERSAND, '&');
     }
 
     /**

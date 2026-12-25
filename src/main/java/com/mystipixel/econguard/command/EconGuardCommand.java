@@ -3,7 +3,9 @@ package com.mystipixel.econguard.command;
 import com.mystipixel.econguard.EconGuardPlugin;
 import com.mystipixel.econguard.api.Flag;
 import com.mystipixel.econguard.api.MoneyEvent;
+import com.mystipixel.econguard.data.FlagState;
 import com.mystipixel.econguard.data.Ledger;
+import com.mystipixel.econguard.data.LinkedAccounts;
 import com.mystipixel.econguard.message.MessageManager;
 import com.mystipixel.econguard.service.EconGuardService;
 import com.mystipixel.econguard.service.EconomyDigest;
@@ -65,6 +67,13 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
             case "pair" -> query(sender, () -> pair(sender, args));
             case "who-paid" -> query(sender, () -> whoPaid(sender, args));
             case "economy" -> query(sender, () -> economy(sender, args));
+            case "alts" -> {
+                if (sender.hasPermission("econguard.alts")) {
+                    query(sender, () -> alts(sender, args));
+                } else {
+                    messages.send(sender, "no-permission");
+                }
+            }
             case "stats" -> query(sender, () -> stats(sender));
             case "reload" -> plugin.reload(sender);
             default -> usage(sender);
@@ -139,15 +148,24 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
             case "clear" -> clear(sender, args);
             case "note" -> note(sender, args);
             case "cleared" -> cleared(sender, args);
-            default -> openFlags(sender);
+            case "mark" -> mark(sender, args);
+            default -> openFlags(sender, FlagState.of(action));
         }
     }
 
-    private void openFlags(CommandSender sender) {
+    // only: null for every flag
+    private void openFlags(CommandSender sender, FlagState only) {
         List<Ledger.NotedFlag> flags = service.ledger().notedFlags();
         if (flags.isEmpty()) {
             messages.send(sender, "flags.empty");
             return;
+        }
+        if (only != null) {
+            flags = flags.stream().filter(flag -> flag.state() == only).toList();
+            if (flags.isEmpty()) {
+                messages.send(sender, "flags.none-marked", "state", shown(only.id()));
+                return;
+            }
         }
         messages.send(sender, "flags.header", "count", String.valueOf(flags.size()));
         long now = Instant.now().getEpochSecond();
@@ -156,6 +174,11 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
             long minutesAgo = Math.max(0L, (now - flag.timestamp()) / 60L);
             messages.send(sender, "flags.line", "player", Text.literal(flag.playerName()), "type", Text.literal(flag.type()),
                     "reason", Text.literal(flag.reason()), "minutes", String.valueOf(minutesAgo));
+            if (noted.state() != FlagState.OPEN) {
+                messages.send(sender, "flags.state-line", "state", shown(noted.state().id()),
+                        "staff", noted.stateBy() == null ? "?" : Text.literal(noted.stateBy()),
+                        "minutes", String.valueOf(Math.max(0L, (now - noted.stateAt()) / 60L)));
+            }
             if (noted.note() != null && !noted.note().isBlank()) {
                 messages.send(sender, "flags.note-line", "staff", Text.literal(noted.notedBy()),
                         "note", Text.literal(noted.note()));
@@ -187,6 +210,53 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
         } else {
             messages.send(sender, "flags.not-found", "player", Text.literal(args[2]));
         }
+    }
+
+    // /econguard flags mark <player> <open|reviewing|legit|abuse> [note]
+    private void mark(CommandSender sender, String[] args) {
+        String word = args.length < 4 ? "" : args[3].toLowerCase(Locale.ROOT);
+        FlagState state = FlagState.of(word);
+        if (state == null && !word.equals(Ledger.LEGIT)) {
+            messages.send(sender, "flags.mark-usage");
+            return;
+        }
+        String player = Text.literal(args[2]);
+        Target target = target(args[2]);
+        String note = rest(args, 4);
+        if (state == null) {
+            // a false alarm: nothing is left to do, so the flag goes and the outcome is kept with it
+            if (service.clearFlag(target.uuid(), sender.getName(), note, Ledger.LEGIT)) {
+                messages.send(sender, "flags.marked-legit", "player", player);
+            } else {
+                messages.send(sender, "flags.not-found", "player", player);
+            }
+            return;
+        }
+        List<Ledger.NotedFlag> before = service.ledger().markFlags(target.uuid(), state, sender.getName(), note);
+        if (before == null) {
+            messages.send(sender, "flags.mark-failed");
+            return;
+        }
+        if (before.isEmpty()) {
+            messages.send(sender, "flags.not-found", "player", player);
+            return;
+        }
+        messages.send(sender, "flags.marked", "player", player, "state", shown(state.id()));
+        before.stream().filter(flag -> flag.state() == FlagState.REVIEWING && flag.stateBy() != null
+                        && !flag.stateBy().equals(sender.getName())).findFirst()
+                .ifPresent(flag -> messages.send(sender, "flags.was-reviewing", "staff", Text.literal(flag.stateBy()),
+                        "player", player));
+    }
+
+    // a state or outcome in the server's own words
+    private String shown(String state) {
+        return switch (state) {
+            case "open" -> messages.get("flags.states.open");
+            case "reviewing" -> messages.get("flags.states.reviewing");
+            case "abuse" -> messages.get("flags.states.abuse");
+            case "legit" -> messages.get("flags.states.legit");
+            default -> Text.literal(state);
+        };
     }
 
     private void note(CommandSender sender, String[] args) {
@@ -224,8 +294,20 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
                     "player", Text.literal(flag.playerName()), "type", Text.literal(flag.type()),
                     "reason", Text.literal(flag.reason()),
                     "raised", TIME.format(Instant.ofEpochSecond(flag.timestamp())),
-                    "note", entry.note() == null ? "" : messages.get("flags.cleared-note", "note", Text.literal(entry.note())));
+                    "note", outcome(entry) + (entry.note() == null ? ""
+                            : messages.get("flags.cleared-note", "note", Text.literal(entry.note()))));
         }
+    }
+
+    private String outcome(Ledger.ClearedFlag entry) {
+        if (entry.outcome() == null) {
+            return "";
+        }
+        String outcome = shown(entry.outcome());
+        // whoever cleared it is on the line already
+        return entry.outcomeBy() == null || entry.outcomeBy().equals(entry.clearedBy())
+                ? messages.get("flags.cleared-outcome", "outcome", outcome)
+                : messages.get("flags.cleared-outcome-by", "outcome", outcome, "staff", Text.literal(entry.outcomeBy()));
     }
 
     // null when there is no text
@@ -426,6 +508,43 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
                 "count", String.valueOf((long) total[0]));
     }
 
+    // /econguard alts <player>
+    private void alts(CommandSender sender, String[] args) {
+        if (args.length < 2) {
+            messages.send(sender, "alts.usage");
+            return;
+        }
+        if (!service.linked().enabled()) {
+            messages.send(sender, "alts.disabled");
+            return;
+        }
+        String player = Text.literal(args[1]);
+        Target target = target(args[1]);
+        List<LinkedAccounts.Linked> accounts;
+        try {
+            accounts = service.linked().of(target.uuid());
+        } catch (java.sql.SQLException exception) {
+            plugin.getLogger().warning("Could not read linked accounts: " + exception.getMessage());
+            messages.send(sender, "alts.failed");
+            return;
+        }
+        if (accounts.isEmpty()) {
+            if (target.unknown()) {
+                messages.send(sender, "unknown-player", "player", player);
+            } else {
+                messages.send(sender, "alts.empty", "player", player);
+            }
+            return;
+        }
+        messages.send(sender, "alts.header", "player", player, "count", String.valueOf(accounts.size()),
+                "days", String.valueOf(service.linked().days()));
+        for (LinkedAccounts.Linked account : accounts) {
+            messages.send(sender, "alts.line",
+                    "account", Text.literal(account.name() == null ? account.uuid().toString() : account.name()),
+                    "time", TIME.format(Instant.ofEpochSecond(account.lastSeen())));
+        }
+    }
+
     private void stats(CommandSender sender) {
         List<Flag> flags = service.getFlags();
         long ledgerRows = service.ledgerCount();
@@ -442,6 +561,12 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
                 messages.send(sender, "stats.type-line", "type", Text.literal(entry.getKey()), "count", String.valueOf(entry.getValue()));
             }
         }
+        Map<String, Long> outcomes = service.ledger().outcomes();
+        if (!outcomes.isEmpty()) {
+            messages.send(sender, "stats.outcomes", "abuse", String.valueOf(outcomes.getOrDefault(Ledger.ABUSE, 0L)),
+                    "legit", String.valueOf(outcomes.getOrDefault(Ledger.LEGIT, 0L)),
+                    "other", String.valueOf(outcomes.getOrDefault("", 0L)));
+        }
     }
 
     private void usage(CommandSender sender) {
@@ -454,15 +579,19 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
             return Collections.emptyList();
         }
         if (args.length == 1) {
-            return filter(Arrays.asList("flags", "history", "pair", "who-paid", "economy", "stats", "reload"), args[0]);
+            return filter(Arrays.asList("flags", "history", "pair", "who-paid", "alts", "economy", "stats", "reload"), args[0]);
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("flags")) {
-            return filter(Arrays.asList("clear", "note", "cleared"), args[1]);
+            return filter(Arrays.asList("mark", "clear", "note", "cleared", "open", "reviewing", "abuse"), args[1]);
+        }
+        if (args.length == 4 && args[0].equalsIgnoreCase("flags") && args[1].equalsIgnoreCase("mark")) {
+            return filter(Arrays.asList("reviewing", "legit", "abuse", "open"), args[3]);
         }
         if (args.length > 2 && args[0].equalsIgnoreCase("history")) {
             return filter(HistoryQuery.KEYS, args[args.length - 1]);
         }
-        boolean nameSlot = (args.length == 2 && (args[0].equalsIgnoreCase("history") || args[0].equalsIgnoreCase("who-paid")))
+        boolean nameSlot = (args.length == 2 && (args[0].equalsIgnoreCase("history") || args[0].equalsIgnoreCase("who-paid")
+                || args[0].equalsIgnoreCase("alts")))
                 || (args.length == 3 && args[0].equalsIgnoreCase("flags"))
                 || ((args.length == 2 || args.length == 3) && args[0].equalsIgnoreCase("pair"));
         if (nameSlot) {

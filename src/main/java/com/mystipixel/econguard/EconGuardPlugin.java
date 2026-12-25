@@ -8,6 +8,7 @@ import com.mystipixel.econguard.service.AbuseMonitor;
 import com.mystipixel.econguard.service.DiscordWebhook;
 import com.mystipixel.econguard.service.EconGuardService;
 import com.mystipixel.econguard.service.EconomyDigest;
+import com.mystipixel.econguard.data.LinkedAccounts;
 import com.mystipixel.econguard.data.Ledger;
 import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcommon.config.ConfigFile;
@@ -39,11 +40,13 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
     // the storage section the plugin started with; later edits to it wait for a restart
     private Map<String, Object> storageAtStart = Map.of();
     private DiscordWebhook webhook;
+    private DiscordWebhook flagWebhook;
     private DiscordWebhook digestWebhook;
     private EconomyDigest digest;
     private Ledger ledger;
     private AbuseMonitor monitor;
     private EconGuardService service;
+    private LinkedAccounts linked;
     private MessageManager messages;
 
     @Override
@@ -68,13 +71,15 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
             return;
         }
 
-        this.webhook = new DiscordWebhook(() -> getConfig().getString("discord-webhook", ""), getLogger());
-        Alerter alerter = new Alerter(this, webhook);
+        this.webhook = new DiscordWebhook("alerts", () -> getConfig().getString("discord-webhook", ""), getLogger());
+        this.flagWebhook = new DiscordWebhook("flags", () -> orAlerts("discord-flag-webhook"), getLogger());
+        Alerter alerter = new Alerter(this, webhook, flagWebhook);
         this.monitor = new AbuseMonitor(this, ledger, alerter, messages);
-        this.service = new EconGuardService(this, ledger, monitor,
+        this.linked = new LinkedAccounts(this, ledger, Clock.systemUTC());
+        this.service = new EconGuardService(this, ledger, monitor, linked,
                 new com.mystipixel.econguard.service.ItemPrices(this));
 
-        this.digestWebhook = new DiscordWebhook(this::digestUrl, getLogger());
+        this.digestWebhook = new DiscordWebhook("the economy report", () -> orAlerts("economy.digest-webhook"), getLogger());
         this.digest = new EconomyDigest(this, ledger, messages, digestWebhook, Clock.systemDefaultZone());
 
         getServer().getServicesManager().register(EconGuardAPI.class, service, this, ServicePriority.Normal);
@@ -85,6 +90,7 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
             // flags raised or cleared on other servers sharing the database reach this server's trade checks
             long refreshTicks = Math.max(1L, getConfig().getLong("storage.refresh-seconds", 5L)) * 20L;
             getServer().getScheduler().runTaskTimerAsynchronously(this, ledger::refreshFlags, refreshTicks, refreshTicks);
+            getServer().getScheduler().runTaskTimerAsynchronously(this, ledger::checkServerId, 20L, 20L * 30L);
         }
 
         PluginCommand command = getCommand("econguard");
@@ -95,7 +101,10 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
         }
 
         getServer().getPluginManager().registerEvents(this, this);
-        getServer().getOnlinePlayers().forEach(monitor::joined);
+        getServer().getOnlinePlayers().forEach(player -> {
+            monitor.joined(player);
+            noteAddress(player);
+        });
         reportPayments();
         pruneLedger();
         getServer().getScheduler().runTaskTimerAsynchronously(this, digest::sendIfDue, 20L * 60L, 20L * 60L * 5L);
@@ -103,8 +112,9 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
         getLogger().info("EconGuard enabled. Economy audit + anti-abuse core is active.");
     }
 
-    private String digestUrl() {
-        String own = getConfig().getString("economy.digest-webhook", "");
+    // a webhook setting of its own, or the one for alerts while that is blank
+    private String orAlerts(String setting) {
+        String own = getConfig().getString(setting, "");
         return own == null || own.isBlank() ? getConfig().getString("discord-webhook", "") : own;
     }
 
@@ -142,6 +152,7 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
         boolean ok = ConfigFile.reloadAll(sender, config, messages.file());
         new com.mystipixel.econguard.config.ConfigValidator(this).validate();
         if (ok) {
+            linked.reload();
             messages.send(sender, "reloaded");
         }
         if (!storage().equals(storageAtStart)) {
@@ -174,6 +185,9 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
         if (webhook != null) {
             webhook.close();
         }
+        if (flagWebhook != null) {
+            flagWebhook.close();
+        }
         if (digestWebhook != null) {
             digestWebhook.close();
         }
@@ -186,7 +200,19 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
     public void onPlayerQuit(PlayerQuitEvent event) {
         if (monitor != null) {
             monitor.left(event.getPlayer());
+            noteAddress(event.getPlayer());
         }
+    }
+
+    // with linked-accounts on: which accounts share a connection
+    private void noteAddress(org.bukkit.entity.Player player) {
+        if (!linked.enabled() || player.getAddress() == null) {
+            return;
+        }
+        java.net.InetAddress address = player.getAddress().getAddress();
+        java.util.UUID uuid = player.getUniqueId();
+        String name = player.getName();
+        getServer().getScheduler().runTaskAsynchronously(this, () -> linked.seen(uuid, name, address));
     }
 
     // staff joining after a flag was raised would otherwise miss it; delayed to land after the join noise
@@ -197,11 +223,12 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
         }
         var player = event.getPlayer();
         monitor.joined(player);
+        noteAddress(player);
         if (!getConfig().getBoolean("notify-staff", true)) {
             return;
         }
         getServer().getScheduler().runTaskLater(this, () -> {
-            int pending = ledger.flaggedCount();
+            int pending = ledger.awaitingReview();
             if (pending > 0 && player.isOnline() && player.hasPermission("econguard.alerts")) {
                 messages.send(player, "alerts.join-pending", "count", String.valueOf(pending));
             }
@@ -243,10 +270,12 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
         getServer().getScheduler().runTaskTimerAsynchronously(this, () -> {
             // read on each pass, so a reload applies
             int maxPerPlayer = getConfig().getInt("database.max-rows-per-player", 500);
-            int removed = ledger.prune(maxPerPlayer, getConfig().getInt("database.retention-days", 0));
+            int removed = ledger.prune(maxPerPlayer, getConfig().getInt("database.retention-days", 0),
+                    getConfig().getStringList("database.separate-sources"));
             if (removed > 0) {
                 getLogger().info("Pruned " + removed + " old ledger rows.");
             }
+            linked.prune();
         }, 1L, 20L * 60L * 60L * 24L);
     }
     // owners opt out globally in plugins/bStats/config.yml
