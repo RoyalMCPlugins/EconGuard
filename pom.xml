@@ -27,10 +27,6 @@
             <url>https://raw.githubusercontent.com/RoyalMCPlugins/royal-common/maven</url>
         </repository>
         <repository>
-            <id>royal-common-dev</id>
-            <url>https://raw.githubusercontent.com/RoyalMCPlugins/royal-common/maven-dev</url>
-        </repository>
-        <repository>
             <id>auxilor</id>
             <url>https://repo.auxilor.io/repository/maven-public/</url>
         </repository>
@@ -109,7 +105,7 @@
         <dependency>
             <groupId>com.github.joogiebear</groupId>
             <artifactId>royal-common</artifactId>
-            <version>2026.52.0-dev.6</version>
+            <version>2026.52.1</version>
         </dependency>
         <!-- bStats is shaded (relocated) into the jar; it is not a library-loader artifact. -->
         <dependency>
