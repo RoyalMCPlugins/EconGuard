@@ -330,6 +330,11 @@ SQLite (`econguard.db`). The main tables are the money ledger, the flag list and
 flags (who cleared which flag, and when), with the economy totals per day beside them. Writes are async; the ledger
 is pruned to `max-rows-per-player` (and to `retention-days`, when set) on startup and once a day so it can't grow unbounded on a long-lived server.
 
+Every table starts with `econguard_`, so EconGuard can share a database with other plugins. Before schema 6 the
+ledger, the flags and their history were called `ledger`, `flags` and `flag_history`; the first start of a newer
+version renames them, with everything in them. On MySQL the database user needs the `ALTER`, `DROP`, `CREATE` and
+`INSERT` rights for that. Change any script of your own that reads those tables.
+
 MySQL and MariaDB are supported too (`storage.type: MYSQL` or `MARIADB`), for one server or for several. Any other
 type stops the plugin with an error; older versions silently used SQLite for it.
 
@@ -345,8 +350,8 @@ Point every server at the same MySQL/MariaDB database and they share one ledger 
 `/econguard history` shows a player's payments from every server.
 
 - **Upgrade every server together when the ledger format changes.** The version that added item
-  transfers moved the ledger to schema 2, the flag history moved it to schema 3, and the shared account ages moved it to schema 4, and flag notes and
-  the economy totals moved it to schema 5. Once one server
+  transfers moved the ledger to schema 2, the flag history moved it to schema 3, and the shared account ages moved it to schema 4, flag notes and
+  the economy totals moved it to schema 5, and schema 6 gave every table a name of its own. Once one server
   has started on a new schema, a server still on an older EconGuard refuses to start its storage against that database until it is updated too.
 - **Flags reach every server.** Each server re-reads the flags every `refresh-seconds`, so a player
   flagged on one server is refused on the others (with `block-flagged-trades`) within that time, and
