@@ -16,11 +16,14 @@ libraries:
 commands:
   econguard:
     description: EconGuard anti-abuse admin tools.
-    usage: /econguard <flags|history|pair|who-paid|economy|stats|reload>
+    usage: /econguard <flags|history|pair|who-paid|alts|economy|stats|reload>
     aliases: [eg, econ]
 permissions:
   econguard.admin:
     description: Use EconGuard admin commands.
+    default: op
+  econguard.alts:
+    description: See which accounts share a connection (/econguard alts), next to econguard.admin.
     default: op
   econguard.alerts:
     description: Receive anti-abuse alerts and flag notifications in chat.

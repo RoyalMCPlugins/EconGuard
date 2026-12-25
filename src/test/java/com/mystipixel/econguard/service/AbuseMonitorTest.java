@@ -647,7 +647,7 @@ class AbuseMonitorTest {
         give(second, main, 40);
         verify(alerter, never()).alert(anyString());
         give(account(0, 1), main, 40);
-        verify(alerter, times(1)).alert(contains("$160.00 &7by &f3 &7new accounts"));
+        verify(alerter, times(1)).alert(contains("$160.00 &7from &f3 &7new accounts"));
         give(account(0, 1), main, 40);
         verify(alerter, times(1)).alert(anyString());
         assertTrue(ledger.getFlags().isEmpty(), "an alert, never a flag");
@@ -684,11 +684,31 @@ class AbuseMonitorTest {
     }
 
     @Test
-    void itemTextIsComparedWithoutAmounts() {
-        assertEquals(java.util.Set.of("diamond", "netherite_sword \"doom, bringer\""),
-                PatternChecks.items("12x DIAMOND, 1x NETHERITE_SWORD \"Doom, Bringer\""));
+    void itemTextIsComparedByKind() {
+        assertEquals(java.util.Set.of("diamond", "elytra", "shulker_box", "stone"), PatternChecks.items(
+                "12x DIAMOND, 1x ELYTRA \"Doom, 3x STICK\" {UNBREAKING 3}, 1x SHULKER_BOX [contains: 3x STONE, 2x DIAMOND]"));
         assertEquals(java.util.Set.of("dragon sword"), PatternChecks.items("Dragon Sword"));
         assertTrue(PatternChecks.items(null).isEmpty());
+    }
+
+    @Test
+    void anAnnouncementIsMadeOncePerWindowAcrossServers() {
+        assertTrue(ledger.claimAlert("k", 1_000, 500));
+        assertFalse(ledger.claimAlert("k", 1_100, 600), "announced at 1000, inside the window");
+        assertTrue(ledger.claimAlert("k", 2_000, 1_001));
+        assertFalse(ledger.claimAlert("k", 2_000, 2_000));
+    }
+
+    @Test
+    void aDealThatOnlyLooksFairByTheMarketPriceIsAnnounced() {
+        config.set("detection.large-transaction", 100.0);
+        UUID a = account(400, 900);
+        monitor.movedPrice(a, "ann", "bob", "trade", 0, 99);
+        monitor.movedPrice(a, "ann", "bob", "trade", 150, 200);
+        verify(alerter, never()).alert(anyString());
+        monitor.movedPrice(a, "ann", "bob", "trade", 0, 100);
+        verify(alerter, times(1)).alert(contains("$100.00 &7ahead of &fbob"));
+        assertTrue(ledger.getFlags().isEmpty());
     }
 
     @Test

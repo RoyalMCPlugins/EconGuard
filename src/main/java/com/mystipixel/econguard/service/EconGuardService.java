@@ -22,17 +22,21 @@ public final class EconGuardService implements EconGuardAPI {
     private final JavaPlugin plugin;
     private final Ledger ledger;
     private final AbuseMonitor monitor;
+    private final com.mystipixel.econguard.data.LinkedAccounts linked;
     private final ItemValuer prices;
 
     public EconGuardService(JavaPlugin plugin, Ledger ledger, AbuseMonitor monitor) {
-        this(plugin, ledger, monitor, null);
+        this(plugin, ledger, monitor, new com.mystipixel.econguard.data.LinkedAccounts(
+                plugin, ledger, java.time.Clock.systemUTC()), null);
     }
 
     /** @param prices what puts a value on traded items, or null to record them without one */
-    public EconGuardService(JavaPlugin plugin, Ledger ledger, AbuseMonitor monitor, ItemValuer prices) {
+    public EconGuardService(JavaPlugin plugin, Ledger ledger, AbuseMonitor monitor,
+                            com.mystipixel.econguard.data.LinkedAccounts linked, ItemValuer prices) {
         this.plugin = plugin;
         this.ledger = ledger;
         this.monitor = monitor;
+        this.linked = linked;
         this.prices = prices;
     }
 
@@ -61,6 +65,18 @@ public final class EconGuardService implements EconGuardAPI {
             return;
         }
         analyze(event);
+        if (event.incoming()) {
+            dealt(event.player(), event.playerName(), event.counterparty(), event.counterpartyName());
+        }
+    }
+
+    private void dealt(UUID a, String aName, UUID b, String bName) {
+        try {
+            monitor.dealt(a, aName, b, bName);
+        } catch (Throwable throwable) {
+            plugin.getLogger().warning("EconGuard failed to check what " + a + " and " + b + " exchanged: "
+                    + throwable.getMessage());
+        }
     }
 
     @Override
@@ -89,7 +105,7 @@ public final class EconGuardService implements EconGuardAPI {
         try {
             recordTrade(trade);
             if (Bukkit.isPrimaryThread()) {
-                monitor.dealt(trade.first(), trade.firstName(), trade.second(), trade.secondName());
+                dealt(trade.first(), trade.firstName(), trade.second(), trade.secondName());
             }
         } catch (Throwable throwable) {
             plugin.getLogger().warning("EconGuard could not record a trade between " + trade.first() + " and "
@@ -123,7 +139,9 @@ public final class EconGuardService implements EconGuardAPI {
             MoneyEvent received = writeItems(seller, sellerName, buyer, buyerName, bought.source(), bought.describe(),
                     worth, null, counting ? gain : 0);
             checkGain(received, gain, counting);
-            monitor.dealt(buyer, buyerName, seller, sellerName);
+            monitor.movedPrice(buyer, buyerName, sellerName, bought.source(), gain,
+                    TradeMath.bargain(paid, prices.steadyWorth(bought.items()), saleGap()));
+            dealt(buyer, buyerName, seller, sellerName);
         } catch (Throwable throwable) {
             plugin.getLogger().warning("EconGuard could not record a purchase by " + buyer + ": "
                     + throwable.getMessage());
@@ -148,9 +166,13 @@ public final class EconGuardService implements EconGuardAPI {
                 record(income);
                 return;
             }
-            ItemWorth worth = prices.worth(ItemTransfer.of(null, null, null, null, null, sold).items());
-            recordCoins(income, TradeMath.saleGain(income.amount(), worth, saleGap()), worth.value());
-            monitor.dealt(income.player(), income.playerName(), income.counterparty(), income.counterpartyName());
+            List<org.bukkit.inventory.ItemStack> items = ItemTransfer.of(null, null, null, null, null, sold).items();
+            ItemWorth worth = prices.worth(items);
+            double gain = TradeMath.saleGain(income.amount(), worth, saleGap());
+            recordCoins(income, gain, worth.value());
+            monitor.movedPrice(income.player(), income.playerName(), income.counterpartyName(), income.source(), gain,
+                    TradeMath.saleGain(income.amount(), prices.steadyWorth(items), saleGap()));
+            dealt(income.player(), income.playerName(), income.counterparty(), income.counterpartyName());
         } catch (Throwable throwable) {
             plugin.getLogger().warning("EconGuard could not record a sale by " + income.player() + ": "
                     + throwable.getMessage());
@@ -204,6 +226,14 @@ public final class EconGuardService implements EconGuardAPI {
         }
         checkGain(toSecond, secondGain, counting);
         checkGain(toFirst, firstGain, counting);
+        ItemWorth firstSteady = prices.steadyWorth(trade.firstGave());
+        ItemWorth secondSteady = prices.steadyWorth(trade.secondGave());
+        monitor.movedPrice(trade.first(), trade.firstName(), trade.secondName(), trade.source(),
+                ahead(trade.firstPaid(), trade.secondPaid(), firstWorth, secondWorth),
+                ahead(trade.firstPaid(), trade.secondPaid(), firstSteady, secondSteady));
+        monitor.movedPrice(trade.second(), trade.secondName(), trade.firstName(), trade.source(),
+                ahead(trade.secondPaid(), trade.firstPaid(), secondWorth, firstWorth),
+                ahead(trade.secondPaid(), trade.firstPaid(), secondSteady, firstSteady));
         // items nobody can price, with no items given back; what was paid for them is in the alert
         if (trade.secondGave().isEmpty()) {
             unpriced(trade.second(), trade.secondName(), trade.firstName(), firstWorth, trade.source(),
@@ -220,6 +250,11 @@ public final class EconGuardService implements EconGuardAPI {
         monitor.paidWithUnpriced(trade.second(), trade.secondName(), trade.firstName(), trade.source(),
                 TradeMath.uncountedGain(trade.secondPaid(), trade.firstPaid(), secondWorth, firstWorth),
                 secondWorth.unvalued());
+    }
+
+    // how far a player came out ahead in a trade, coins and items together
+    private static double ahead(double paid, double received, ItemWorth gave, ItemWorth got) {
+        return TradeMath.coinGain(received - paid, gave, got) + TradeMath.itemGain(paid, received, gave, got);
     }
 
     // main thread: writes the row as it is and runs the checks on the amount that counts as a gain
@@ -424,6 +459,34 @@ public final class EconGuardService implements EconGuardAPI {
     @Override
     public boolean isYoung(UUID player) {
         return monitor.isYoung(player);
+    }
+
+    public com.mystipixel.econguard.data.LinkedAccounts linked() {
+        return linked;
+    }
+
+    @Override
+    public java.util.concurrent.CompletableFuture<java.util.Set<UUID>> linkedAccounts(UUID player) {
+        if (player == null || !linked.enabled()) {
+            return java.util.concurrent.CompletableFuture.completedFuture(java.util.Set.of());
+        }
+        java.util.concurrent.CompletableFuture<java.util.Set<UUID>> answer = new java.util.concurrent.CompletableFuture<>();
+        try {
+            plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
+                java.util.Set<UUID> found = java.util.Set.of();
+                try {
+                    found = linked.of(player).stream().map(com.mystipixel.econguard.data.LinkedAccounts.Linked::uuid)
+                            .collect(java.util.stream.Collectors.toUnmodifiableSet());
+                } catch (Exception exception) {
+                    plugin.getLogger().warning("Could not read linked accounts: " + exception.getMessage());
+                } finally {
+                    answer.complete(found);
+                }
+            });
+        } catch (IllegalPluginAccessException | IllegalStateException disabled) {
+            answer.complete(java.util.Set.of());
+        }
+        return answer;
     }
 
     @Override

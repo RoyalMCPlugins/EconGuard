@@ -54,9 +54,13 @@ public final class ConfigValidator {
         if (!(gap > 0 && gap <= 1)) {
             warn("detection.item-transfers.sale-gap must be above 0 and at most 1; 0.5 is used instead.");
         }
+        if (config.getBoolean("linked-accounts.enabled", false) && config.getInt("linked-accounts.days", 30) < 1) {
+            warn("linked-accounts.days is below 1; 1 is used instead.");
+        }
         double swing = config.getDouble("detection.item-transfers.bazaar-price-swing", 0.5);
         if (!(swing >= 0)) {
-            warn("detection.item-transfers.bazaar-price-swing must be 0 or more; 0 is used instead.");
+            warn("detection.item-transfers.bazaar-price-swing must be 0 or more, so it "
+                    + (swing < 0 ? "counts as 0." : "is ignored."));
         }
         warnIfNegative("detection.many-payers.threshold", config.getDouble("detection.many-payers.threshold", 50_000_000.0));
         warnIfNegative("detection.returned-items.threshold", config.getDouble("detection.returned-items.threshold", 50_000_000.0));

@@ -110,6 +110,15 @@ public interface EconGuardAPI {
     }
 
     /**
+     * The other accounts seen on the same connection as this player lately, when the server owner turned
+     * {@code linked-accounts} on. Family members and flatmates share a connection too, so treat it as a hint.
+     * Completes on a background thread, and with an empty set while the option is off or when it cannot tell.
+     */
+    default CompletableFuture<java.util.Set<UUID>> linkedAccounts(UUID player) {
+        return CompletableFuture.completedFuture(java.util.Set.of());
+    }
+
+    /**
      * The pre-trade policy check: false means this player's trades should be refused right now.
      * Returns false only when the player is flagged AND {@code enforcement.block-flagged-trades} is
      * on. With enforcement off (the default) flags stay alert-only and this always permits.
