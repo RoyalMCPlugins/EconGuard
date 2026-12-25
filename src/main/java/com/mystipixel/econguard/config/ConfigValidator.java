@@ -63,9 +63,11 @@ public final class ConfigValidator {
             }
         }
 
-        String webhook = config.getString("discord-webhook", "");
-        if (webhook != null && !webhook.isBlank() && !webhook.startsWith("http")) {
-            warn("discord-webhook does not look like a URL (should start with https://).");
+        for (String setting : new String[]{"discord-webhook", "discord-flag-webhook", "economy.digest-webhook"}) {
+            String webhook = config.getString(setting, "");
+            if (webhook != null && !webhook.isBlank() && !webhook.startsWith("http")) {
+                warn(setting + " does not look like a URL (should start with https://).");
+            }
         }
     }
 

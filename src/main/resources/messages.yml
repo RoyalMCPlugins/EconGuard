@@ -15,7 +15,8 @@ days-out-of-range: "&cDays must be a number from 1 to %max%."
 # /econguard with no or an unknown subcommand.
 help:
   - "&eEconGuard commands:"
-  - "&7/econguard flags"
+  - "&7/econguard flags [open|reviewing|abuse]"
+  - "&7/econguard flags mark <player> <reviewing|legit|abuse|open> [note]"
   - "&7/econguard flags note <player> <text>"
   - "&7/econguard flags clear <player> [note]"
   - "&7/econguard flags cleared [player] [limit]"
@@ -40,12 +41,30 @@ flags:
   note-line: "&8    %staff%: &f%note%"
   note-usage: "&cUsage: /econguard flags note <player> <text>"
   noted: "&aNote saved on %player%'s flag."
+  # /econguard flags mark. The words shown for each state; the command always takes the English ones.
+  states:
+    open: "open"
+    reviewing: "&ebeing reviewed"
+    abuse: "&cabuse"
+    legit: "&alegit"
+  # Under a flag that is being reviewed or was confirmed as abuse.
+  state-line: "&8    %state% &8(%staff%, %minutes%m ago)"
+  none-marked: "&eNo flags marked %state%&e."
+  mark-usage: "&cUsage: /econguard flags mark <player> <reviewing|legit|abuse|open> [note]"
+  mark-failed: "&cThe flag could not be marked; see the console."
+  marked: "&aMarked %player%'s flag as %state%&a."
+  marked-legit: "&aMarked %player% as legit and cleared their flag."
+  # After taking over a flag somebody else was reviewing.
+  was-reviewing: "&eNote: %staff% was already reviewing %player%."
   # /econguard flags cleared
   none-cleared: "&eNo cleared flags on record."
   cleared-header: "&eCleared flags (%count%, newest first):"
-  # %raised% is when the flag was raised. %note% is cleared-note below, or empty.
+  # %raised% is when the flag was raised. %note% is cleared-outcome and
+  # cleared-note below, or empty.
   cleared-line: "&8%time% &7%staff% cleared &e%player% &8[%type%] &7%reason% &8(raised %raised%)%note%"
   cleared-note: " &7Note: &f%note%"
+  cleared-outcome: " &7as %outcome%"
+  cleared-outcome-by: " &7as %outcome% &7(marked by %staff%)"
 
 history:
   usage: "&cUsage: /econguard history <player> [limit] [page:2] [source:bank] [since:7d] [min:1000] [with:Player]"
@@ -118,6 +137,8 @@ stats:
   ledger-rows-unknown: "?"
   pending-flags: "&7  Pending flags: &f%count%"
   type-line: "&8    - %type%: &f%count%"
+  # How the cleared flags ended. %other% were cleared without saying.
+  outcomes: "&7  Cleared flags: &f%abuse% &7abuse, &f%legit% &7legit, &f%other% &7not marked"
 
 # Sent to online players with econguard.alerts (and logged to the console and the webhook without colours).
 alerts:

@@ -599,7 +599,7 @@ public final class AbuseMonitor {
                 Flag flag = new Flag(uuid, storedName, type, storedReason, now);
                 if (ledger.saveFlag(flag, clearedBefore) == Ledger.FlagSave.CREATED) {
                     plugin.getServer().getScheduler().runTask(plugin, () -> {
-                        alerter.alert(messages.get("alerts.flagged", "player", shown(name), "reason", shownReason));
+                        alerter.flagged(messages.get("alerts.flagged", "player", shown(name), "reason", shownReason));
                         plugin.getServer().getPluginManager().callEvent(new EconGuardFlagEvent(
                                 EconGuardFlagEvent.Change.RAISED, flag, null, null));
                     });

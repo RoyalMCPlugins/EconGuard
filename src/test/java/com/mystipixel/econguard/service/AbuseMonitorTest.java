@@ -124,7 +124,7 @@ class AbuseMonitorTest {
         monitor.analyze(transfer(500));
 
         assertTrue(ledger.isFlaggedFast(alt));
-        verify(alerter, times(2)).alert(contains("FLAGGED"));
+        verify(alerter, times(2)).flagged(contains("FLAGGED"));
     }
 
     @Test
@@ -232,7 +232,7 @@ class AbuseMonitorTest {
         List<Flag> flags = ledger.getFlags();
         assertEquals(4, flags.size(), "young-incoming, velocity and collusion for both sides");
         for (Flag flag : flags) {
-            verify(alerter).alert("&4[EconGuard] FLAGGED &e" + flag.playerName() + " &7- " + flag.reason()
+            verify(alerter).flagged("&4[EconGuard] FLAGGED &e" + flag.playerName() + " &7- " + flag.reason()
                     + ". &7Review: &f/econguard history " + flag.playerName());
         }
         assertTrue(flags.stream().anyMatch(f -> f.reason().equals("New account received $500.00 from payer via bank")));
@@ -256,7 +256,7 @@ class AbuseMonitorTest {
         monitor.analyze(transfer(500));
         monitor.analyze(transfer(500));
 
-        verify(alerter, times(1)).alert(contains("FLAGGED"));
+        verify(alerter, times(1)).flagged(contains("FLAGGED"));
     }
 
     @Test
@@ -281,7 +281,7 @@ class AbuseMonitorTest {
         flaky.analyze(transfer(500));
 
         verify(failing, times(2)).saveFlag(any(), anyLong());
-        verify(alerter, times(1)).alert(contains("FLAGGED"));
+        verify(alerter, times(1)).flagged(contains("FLAGGED"));
     }
 
     @Test
@@ -291,7 +291,7 @@ class AbuseMonitorTest {
         new AbuseMonitor(plugin, shared, alerter, messages).analyze(transfer(500));
 
         verify(shared).saveFlag(any(), anyLong());
-        verify(alerter, never()).alert(contains("FLAGGED"));
+        verify(alerter, never()).flagged(contains("FLAGGED"));
     }
 
     @Test
@@ -424,7 +424,7 @@ class AbuseMonitorTest {
         queued.forEach(Runnable::run);
 
         assertFalse(ledger.isFlaggedFast(alt));
-        verify(alerter, never()).alert(contains("FLAGGED"));
+        verify(alerter, never()).flagged(contains("FLAGGED"));
     }
 
     @Test

@@ -34,6 +34,7 @@ public class DiscordWebhook {
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
     private static final long MAX_WAIT_MILLIS = 60_000;
 
+    private final String purpose;
     private final Supplier<String> url;
     private final Logger logger;
     private final Sender sender;
@@ -42,11 +43,13 @@ public class DiscordWebhook {
     private int dropped;
     private volatile boolean closed;
 
-    public DiscordWebhook(Supplier<String> url, Logger logger) {
-        this(url, logger, httpSender());
+    /** @param purpose what it is for, named in the console when a post fails */
+    public DiscordWebhook(String purpose, Supplier<String> url, Logger logger) {
+        this(purpose, url, logger, httpSender());
     }
 
-    DiscordWebhook(Supplier<String> url, Logger logger, Sender sender) {
+    DiscordWebhook(String purpose, Supplier<String> url, Logger logger, Sender sender) {
+        this.purpose = purpose;
         this.url = url;
         this.logger = logger;
         this.sender = sender;
@@ -148,7 +151,7 @@ public class DiscordWebhook {
                 // never the message as it is: the URL is a secret, and some errors quote it
                 problem = exception.getClass().getSimpleName();
                 if (exception instanceof IllegalArgumentException) {
-                    problem = "discord-webhook is not a valid URL";
+                    problem = "the address is not a valid URL";
                     break;
                 }
             }
@@ -156,7 +159,7 @@ public class DiscordWebhook {
                 pause(wait);
             }
         }
-        logger.warning("Could not send to the Discord webhook: " + problem + ".");
+        logger.warning("Could not send to the Discord webhook for " + purpose + ": " + problem + ".");
     }
 
     // tests: no waiting
