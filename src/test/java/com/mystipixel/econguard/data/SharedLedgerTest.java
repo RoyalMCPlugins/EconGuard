@@ -26,6 +26,7 @@ import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -694,16 +695,90 @@ class SharedLedgerTest {
             a.record(payment(i * 10, i % 2 == 0 ? other : payer));
         }
         a.record(MoneyEvent.builder(alt, "alt").source("shop").action("sell").amount(99).incoming(true).build());
-        assertEquals(List.of(50.0, 40.0), amounts(a, new HistoryFilter("BANK", 0, 0, null, 0), 2));
-        assertEquals(List.of(30.0, 20.0), amounts(a, new HistoryFilter("bank", 0, 0, null, 2), 2));
-        assertEquals(List.of(40.0, 20.0), amounts(a, new HistoryFilter(null, 0, 0, other, 0), 10));
-        assertEquals(List.of(99.0, 50.0), amounts(a, new HistoryFilter(null, 0, 45, null, 0), 10));
-        assertTrue(amounts(a, new HistoryFilter(null, Instant.now().getEpochSecond() + 60, 0, null, 0), 10).isEmpty());
+        assertEquals(List.of(50.0, 40.0), amounts(a, new HistoryFilter("BANK", 0, 0, null, null, 0), 2));
+        assertEquals(List.of(30.0, 20.0), amounts(a, new HistoryFilter("bank", 0, 0, null, null, 2), 2));
+        assertEquals(List.of(40.0, 20.0), amounts(a, new HistoryFilter(null, 0, 0, other, null, 0), 10));
+        assertEquals(List.of(99.0, 50.0), amounts(a, new HistoryFilter(null, 0, 45, null, null, 0), 10));
+        assertTrue(amounts(a, new HistoryFilter(null, Instant.now().getEpochSecond() + 60, 0, null, null, 0), 10).isEmpty());
 
         List<Ledger.Payer> payers = a.payers(alt, 0, 10);
         assertEquals(List.of(90.0, 60.0), payers.stream().map(Ledger.Payer::amount).toList());
         assertEquals(payer, payers.get(0).uuid());
         assertEquals(3, payers.get(0).count());
+    }
+
+    private MoneyEvent onProfiles(double amount, String own, String other) {
+        return MoneyEvent.builder(alt, "alt").source("bank").action("x").amount(amount).incoming(true)
+                .counterparty(payer, "payer").profiles(own, other).build();
+    }
+
+    private void profilesAreKeptAndFiltered(Ledger a) {
+        a.record(payment(1, payer));
+        a.record(onProfiles(2, "aaaa-1", "bbbb-1"));
+        a.record(onProfiles(3, "aaaa-2", null));
+        List<Ledger.Row> rows = a.recentRows(alt, 10);
+        assertNull(rows.get(2).event().profile());
+        assertEquals("aaaa-1", rows.get(1).event().profile());
+        assertEquals("bbbb-1", rows.get(1).event().counterpartyProfile());
+        assertEquals("aaaa-2", a.pairRecentRows(alt, payer, 1).get(0).event().profile());
+        assertEquals("aaaa-2", a.exchanged(alt, payer, 0).get(0).event().profile());
+        assertEquals(List.of(3.0, 2.0), amounts(a, onProfile(List.of("aaaa")), 10));
+        assertEquals(List.of(2.0), amounts(a, onProfile(List.of("aaaa-1", "cccc")), 10));
+        assertEquals(List.of(1.0), amounts(a, onProfile(List.of()), 10), "rows without a known profile");
+    }
+
+    private static HistoryFilter onProfile(List<String> starts) {
+        return new HistoryFilter(null, 0, 0, null, starts, 0);
+    }
+
+    @Test
+    void rowsKeepTheirProfiles() {
+        profilesAreKeptAndFiltered(sqlite("a"));
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "EG_TEST_MYSQL_PORT", matches = "\\d+")
+    void onMySqlRowsKeepTheirProfiles() throws Exception {
+        profilesAreKeptAndFiltered(mysql("a", freshDatabase()));
+    }
+
+    // a version 8 database: what 2026.52.1 leaves behind
+    private static void withoutProfiles(Connection c) throws Exception {
+        try (Statement st = c.createStatement()) {
+            st.executeUpdate("ALTER TABLE econguard_ledger DROP COLUMN profile");
+            st.executeUpdate("ALTER TABLE econguard_ledger DROP COLUMN counterparty_profile");
+            st.executeUpdate("UPDATE econguard_schema_version SET version = 8");
+        }
+    }
+
+    private void assertOldRowHasNoProfile(Ledger upgraded) {
+        assertUpgraded(upgraded);
+        assertNull(upgraded.recentRows(alt, 10).get(1).event().profile());
+        upgraded.record(onProfiles(7, "new", null));
+        assertEquals("new", upgraded.recentRows(alt, 1).get(0).event().profile());
+    }
+
+    @Test
+    void aLedgerFromBeforeProfilesKeepsItsRowsAsUnknown() throws Exception {
+        fillForUpgrade(sqlite("a"));
+        try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("econguard.db"))) {
+            withoutProfiles(c);
+        }
+        assertOldRowHasNoProfile(sqlite("a"));
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "EG_TEST_MYSQL_PORT", matches = "\\d+")
+    void onMySqlALedgerFromBeforeProfilesKeepsItsRowsAsUnknown() throws Exception {
+        String database = freshDatabase();
+        fillForUpgrade(mysql("a", database));
+        try (Connection c = DriverManager.getConnection(mysqlUrl(database), user(), password())) {
+            withoutProfiles(c);
+            try (Statement st = c.createStatement()) { // the server was killed between the two columns
+                st.executeUpdate("ALTER TABLE econguard_ledger ADD COLUMN profile VARCHAR(64)");
+            }
+        }
+        assertOldRowHasNoProfile(mysql("a", database));
     }
 
     private List<Double> amounts(Ledger ledger, HistoryFilter filter, int limit) {

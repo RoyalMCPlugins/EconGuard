@@ -86,7 +86,7 @@ Base command `/econguard`, aliases **`/eg`**, `/econ`.
 | `/eg flags clear <player> [note]` | Clear a player's flags; who did it, when and the note are kept |
 | `/eg flags clear --all [note]` | Clear everyone's flags |
 | `/eg flags cleared [player] [limit]` | The flags that were cleared, by whom and why |
-| `/eg history <player> [limit] [filters]` | That player's unified money history across every source, with the items they traded. Filters in any order: `page:2 source:bank since:7d min:1000 with:Player` |
+| `/eg history <player> [limit] [filters]` | That player's unified money history across every source, with the items they traded. Filters in any order: `page:2 source:bank since:7d min:1000 with:Player`. With RoyalSkyblock also the profile, and `profile:Name` |
 | `/eg pair <player> <player> [limit]` | What two players sent each other: money totals, then recent payments and item trades |
 | `/eg who-paid <player> [days]` | Who paid that player, largest total first (7 days unless you say) |
 | `/eg alts <player>` | Accounts that share a connection with that player (needs `linked-accounts`) |
@@ -180,6 +180,7 @@ time played on all of them, so a long-time player's first visit to a second serv
 | **Velocity** | a young account gains ≥ `threshold` incoming within `window-minutes` | young only |
 | **Counterparty correlation** | the same payer funds the same receiver ≥ `threshold` within `window-minutes` — **both** are flagged | **all ages** |
 | **Many payers** | one player receives ≥ `threshold` from at least `payers` young accounts together within `window-hours` | young payers; alert only |
+| **Ironman gains** | with RoyalSkyblock: an Ironman profile receives money or items from another player, or from the player's own other profile | Ironman profiles; alert only |
 | **Returned items** | the same kind of item goes both ways between two players within `window-hours` while one gains ≥ `threshold` in money | all ages; alert only |
 
 Counterparty correlation deliberately ignores account age: it catches the *ring*, and the seller in an
@@ -189,6 +190,14 @@ cannot see, because the transfers are spread across the bank, the auction house 
 A large payment between two players is reported from both sides but announced once. A refund (an action
 ending in `refund` with no counterparty, such as an outbid auction) is the player's own money and counts
 toward neither velocity nor the young-account checks.
+
+**With RoyalSkyblock** each row also keeps the profile the money or items were on, when the reporting plugin says it
+(EconGuard fills it in itself for `/pay`). Everything else stays per person: flags, trade blocks, limits and account age
+are about whoever is behind the account, on all their profiles. Two kinds of rows stay in the history but count
+toward no flag: money moved between two profiles of one player, and money a coop member takes out of the coop bank that
+another member had put in. When the latter reaches the counterparty `threshold` within its window, or
+`young-incoming-transfer` within the velocity window for a young account, staff get an alert (each is off when that setting is). Rows from before this, and those whose profile nobody reported, show no profile; `profile:unknown` finds them.
+Without RoyalSkyblock none of this applies and there is nothing to set up.
 
 Alerts go to the console, to online `econguard.alerts` holders, and to the Discord webhook (flags to `discord-flag-webhook` when that is set; alerts in quick succession share one message). Staff with
 the permission are told when they join how many players wait for review; those confirmed as abuse are not counted.
@@ -261,6 +270,7 @@ EconGuard.get().ifPresent(api -> api.record(
               .item("ecoitems:brazen_sword")   // optional
               .balanceAfter(newBalance)  // optional
               .note("via /ah buy")       // optional
+              .profiles(profileId, otherProfileId)   // optional: RoyalSkyblock profiles, null when unknown
               .build()));
 ```
 
@@ -325,6 +335,12 @@ that reports by reflection can call `EconGuard.recordItems(...)` instead. `ItemT
 EconGuard 2026.50.1 or newer; a plugin that must also run beside an older EconGuard should look the
 bridge method up by reflection and skip the report when it is missing. `Trade` needs 2026.50.2.
 
+**Profiles.** On a server with RoyalSkyblock, say which profile each side was on: `profiles(...)` on `MoneyEvent`,
+`ItemTransfer` and `Trade`, two more arguments on `recordPurchase`, or by reflection the same static methods with two
+more strings at the end (own profile, the other side's). Pass the id from `RoyalSkyblockApi.activeProfileId`, or the one
+you stored with a listing, and null for a side you don't know. Never guess: a sale can be paid out while the
+seller plays another profile. These need an EconGuard newer than 2026.52.1; an older one lacks the methods.
+
 **The interface:**
 
 ```java
@@ -388,7 +404,7 @@ Point every server at the same MySQL/MariaDB database and they share one ledger 
 
 - **Upgrade every server together when the ledger format changes.** The version that added item
   transfers moved the ledger to schema 2, the flag history moved it to schema 3, and the shared account ages moved it to schema 4, flag notes and
-  the economy totals moved it to schema 5, schema 6 gave every table a name of its own, flag states moved it to schema 7, and linked accounts moved it to schema 8. Once one server
+  the economy totals moved it to schema 5, schema 6 gave every table a name of its own, flag states moved it to schema 7, linked accounts moved it to schema 8, and profiles moved it to schema 9. Once one server
   has started on a new schema, a server still on an older EconGuard refuses to start its storage against that database until it is updated too.
 - **Flags reach every server.** Each server re-reads the flags every `refresh-seconds`, so a player
   flagged on one server is refused on the others (with `block-flagged-trades`) within that time, and

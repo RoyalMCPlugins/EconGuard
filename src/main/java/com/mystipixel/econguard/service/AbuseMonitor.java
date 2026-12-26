@@ -92,26 +92,30 @@ public final class AbuseMonitor {
     // thread or a query each. A check dropped when the queue is full runs again with the next payment.
     private final java.util.concurrent.Executor checks;
     private final PatternChecks patterns;
+    private final SkyblockProfiles profiles;
     private final Set<String> checking = ConcurrentHashMap.newKeySet();
 
-    public AbuseMonitor(JavaPlugin plugin, Ledger ledger, Alerter alerter, MessageManager messages) {
-        this(plugin, ledger, alerter, messages, Clock.systemUTC(), checkPool());
+    public AbuseMonitor(JavaPlugin plugin, Ledger ledger, Alerter alerter, MessageManager messages,
+                        SkyblockProfiles profiles) {
+        this(plugin, ledger, alerter, messages, profiles, Clock.systemUTC(), checkPool());
     }
 
     // tests: checks run inline
-    AbuseMonitor(JavaPlugin plugin, Ledger ledger, Alerter alerter, MessageManager messages, Clock clock) {
-        this(plugin, ledger, alerter, messages, clock, Runnable::run);
+    AbuseMonitor(JavaPlugin plugin, Ledger ledger, Alerter alerter, MessageManager messages,
+                 SkyblockProfiles profiles, Clock clock) {
+        this(plugin, ledger, alerter, messages, profiles, clock, Runnable::run);
     }
 
-    AbuseMonitor(JavaPlugin plugin, Ledger ledger, Alerter alerter, MessageManager messages, Clock clock,
-                 java.util.concurrent.Executor checks) {
+    AbuseMonitor(JavaPlugin plugin, Ledger ledger, Alerter alerter, MessageManager messages,
+                 SkyblockProfiles profiles, Clock clock, java.util.concurrent.Executor checks) {
         this.plugin = plugin;
         this.ledger = ledger;
         this.alerter = alerter;
         this.messages = messages;
+        this.profiles = profiles;
         this.clock = clock;
         this.checks = checks;
-        this.patterns = new PatternChecks(plugin, ledger, alerter, messages, clock, checks,
+        this.patterns = new PatternChecks(plugin, ledger, alerter, messages, profiles, clock, checks,
                 (player, then) -> withAge(player, () -> {
                     AccountAge age = knownAge(player);
                     then.accept(age != null && isYoung(age));
@@ -140,7 +144,20 @@ public final class AbuseMonitor {
         }
     }
 
+    /** Money that reached the player without making them richer: their own, or their coop's. Any thread. */
+    boolean isNoGain(MoneyEvent event) {
+        return event.incoming() && (profiles.isOwnMoney(event) || profiles.isCoopShare(event));
+    }
+
+    /** Money or items reached a player from somebody else, or from another profile of their own. Main thread. */
+    void received(PatternChecks.Received received) {
+        patterns.received(received);
+    }
+
     public void analyze(MoneyEvent event) {
+        if (profiles.isOwnMoney(event)) {
+            return;
+        }
         long now = clock.instant().getEpochSecond();
         String symbol = plugin.getConfig().getString("currency-symbol", "$");
 
@@ -156,6 +173,10 @@ public final class AbuseMonitor {
         }
 
         if (!event.incoming() || isRefund(event)) {
+            return;
+        }
+        if (isNoGain(event)) {
+            patterns.coopShare(event);
             return;
         }
         // Guessing "young" for an age that is not known yet flagged veterans whose auction sold while they

@@ -93,6 +93,12 @@ history:
   outgoing: "&c-"
   counterparty: " &8(%name%)"
   item: " &8[%item%]"
+  # Only on a server with RoyalSkyblock: the profile the money or items were on, before the line, and the
+  # other player's, after their name. The start of the id when the profile is gone.
+  profile: "&8[&b%profile%&8] "
+  counterparty-profile: " &8on &b%profile%"
+  # %profile% is what was typed after profile:
+  no-profile: "&e%player% has no profile called %profile%. Use its name, the start of its id, or unknown."
 
 pair:
   usage: "&cUsage: /econguard pair <player> <player> [limit]"
@@ -174,6 +180,15 @@ alerts:
   moved-price: "&c[EconGuard] &e%player% &7came out &f%amount% &7ahead of &f%counterparty% &7(%source%) by the item's base price, while the bazaar price is far from it. Review: &f/econguard history %player%"
   # Only with detection.item-transfers.count-as-money off: a trade left %player% this far ahead in item value.
   item-gain: "&c[EconGuard] &e%player% &7came out &f%amount% &7ahead in items from &f%counterparty% &7via %source%"
+  # detection.ironman-gains, only with RoyalSkyblock. %what% is the money or the items.
+  ironman-gain: "&c[EconGuard] &e%player% &7received &f%what% &7from &f%counterparty% &7via %source% on an Ironman profile. Review: &f/econguard history %player%"
+  ironman-gain-own: "&c[EconGuard] &e%player% &7received &f%what% &7from another profile of their own via %source% on an Ironman profile. Review: &f/econguard history %player%"
+  # Only with RoyalSkyblock: %player% took this much out of a coop bank that %counterparty% had put in, at least
+  # detection.counterparty.threshold within its window. Members share that money, so it is an alert, not a flag.
+  coop-bank: "&c[EconGuard] &e%player% &7took &f%amount% &7out of a coop bank that &f%counterparty% &7had put in, within %minutes%m. Review: &f/econguard pair %player% %counterparty%"
+  # The same for a young account, from every member together: at least detection.young-incoming-transfer within
+  # detection.velocity.window-minutes.
+  coop-bank-young: "&c[EconGuard] &e%player% &7(new account) took &f%amount% &7out of a coop bank that others had put in, within %minutes%m. Review: &f/econguard who-paid %player%"
   # %reason% is one of the reasons below.
   flagged: "&4[EconGuard] FLAGGED &e%player% &7- %reason%. &7Review: &f/econguard history %player%"
 

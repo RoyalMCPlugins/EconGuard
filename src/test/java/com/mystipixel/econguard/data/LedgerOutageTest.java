@@ -130,7 +130,7 @@ class LedgerOutageTest {
     void aPendingFileRoundTripsEveryField() {
         UUID other = UUID.randomUUID();
         MoneyEvent event = MoneyEvent.builder(player, "p").source("auction").action("sale").amount(12.5)
-                .incoming(false).counterparty(other, "o").item("Sword \"x\"\n").balanceAfter(99).note("n").build();
+                .incoming(false).counterparty(other, "o").item("Sword \"x\"\n").balanceAfter(99).note("n").profiles("one", "two").build();
         PendingRows.Entry back = PendingRows.decode(PendingRows.encode(new PendingRows.Entry(event, 1234, 2, Ledger.ITEMS)));
         assertEquals(event, back.event());
         assertEquals(1234, back.time());
@@ -143,6 +143,9 @@ class LedgerOutageTest {
         assertEquals(bare.playerName(), bareBack.playerName());
         assertEquals(bare.note(), bareBack.note());
         assertTrue(Double.isNaN(bareBack.balanceAfter()));
+        assertFalse(PendingRows.encode(new PendingRows.Entry(bare, 1, 0, Ledger.MONEY)).contains("rofile"),
+                "a line reads as it did before profiles, both ways");
+        assertEquals(null, bareBack.profile());
     }
 
     @Test
