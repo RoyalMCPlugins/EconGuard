@@ -135,6 +135,9 @@ class SkyblockProfilesTest {
         verify(alerter, times(1)).alert(contains("$5.00 &7from &ffrom &7via pay on an Ironman profile"));
         verify(alerter, never()).flagged(anyString());
 
+        service.record(paid(alice, ironman, bob, null, 900));
+        verify(alerter, times(1)).alert(contains("$900.00")); // a small payment hides no large one
+
         service.record(paid(alice, ironman, UUID.randomUUID(), null, 7));
         verify(alerter, times(1)).alert(contains("$7.00"));
     }
@@ -160,6 +163,44 @@ class SkyblockProfilesTest {
         service.record(paid(alice, ironman, bob, null, 5));
         skyblock.settle();
         verify(alerter).alert(contains("Ironman"));
+
+        String coop = on(bob, "coop");
+        on(bob, "solo");
+        service.record(paid(bob, coop, alice, null, 5));
+        skyblock.setUnreadable(true);
+        service.record(paid(alice, ironman, UUID.randomUUID(), null, 5));
+        skyblock.settle();
+        verify(alerter, times(1)).alert(anyString());
+    }
+
+    @Test
+    void aReportFromAnotherThreadIsCheckedToo() {
+        String ironman = on(alice, "ironman");
+        BukkitScheduler scheduler = mock(BukkitScheduler.class);
+        bukkit.when(Bukkit::getScheduler).thenReturn(scheduler);
+        when(scheduler.runTask(any(), any(Runnable.class))).thenAnswer(invocation -> {
+            bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
+            invocation.<Runnable>getArgument(1).run();
+            bukkit.when(Bukkit::isPrimaryThread).thenReturn(false);
+            return null;
+        });
+        bukkit.when(Bukkit::isPrimaryThread).thenReturn(false);
+        service.record(paid(alice, ironman, bob, null, 5));
+        service.record(ItemTransfer.of(bob, "bob", alice, "alice", "gift", null).description("1x ELYTRA")
+                .profiles(null, ironman));
+        verify(alerter).alert(contains("$5.00"));
+        verify(alerter).alert(contains("1x ELYTRA"));
+    }
+
+    @Test
+    void aNewAccountEmptyingACoopBankIsShownWhoeverPaidIn() {
+        on(alice, "coop");
+        config.set("detection.counterparty.threshold", 1_000.0);
+        for (int i = 0; i < 4; i++) {
+            service.record(money("bank", "coop-received", alice, null, UUID.randomUUID(), null, 30));
+        }
+        verify(alerter, times(1)).alert(contains("(new account) took &f$120.00"));
+        verify(alerter, never()).flagged(anyString());
     }
 
     @Test
@@ -213,6 +254,7 @@ class SkyblockProfilesTest {
     @Test
     void sharedCoopBankMoneyIsShownNotFlagged() {
         on(alice, "coop");
+        config.set("detection.young-incoming-transfer", 0);
         service.record(coopShare(60));
         verify(alerter, never()).alert(anyString());
         service.record(coopShare(60));
@@ -239,6 +281,7 @@ class SkyblockProfilesTest {
     void sharedCoopMoneyIsNoPaymentForItemsGoingBackAndForth() {
         on(alice, "coop");
         config.set("detection.counterparty.threshold", 0);
+        config.set("detection.young-incoming-transfer", 0);
         service.record(coopShare(500));
         service.record(Trade.between(alice, "to", bob, "from", "trade").profiles(null, null));
         for (UUID[] way : new UUID[][]{{alice, bob}, {bob, alice}}) {

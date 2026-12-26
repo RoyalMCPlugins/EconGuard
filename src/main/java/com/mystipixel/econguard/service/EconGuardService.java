@@ -87,20 +87,21 @@ public final class EconGuardService implements EconGuardAPI {
     private void received(MoneyEvent event) {
         if (event.incoming() && event.amount() > 0) {
             received(event.player(), event.playerName(), event.profile(), event.counterparty(),
-                    event.counterpartyName(), event.counterpartyProfile(), event.source(), money(event.amount()));
+                    event.counterpartyName(), event.counterpartyProfile(), event.source(), money(event.amount()),
+                    "money" + (int) Math.floor(Math.log10(Math.max(1, event.amount()))));
         }
     }
 
     // what: as it goes into the alert, so a caller's own words must be literal by now
     private void received(UUID player, String name, String profile, UUID giver, String giverName, String giverProfile,
-                          String source, String what) {
+                          String source, String what, String kind) {
         if (profile == null) {
             return;
         }
         if (!Bukkit.isPrimaryThread()) {
             try {
                 Bukkit.getScheduler().runTask(plugin, () -> received(player, name, profile, giver, giverName,
-                        giverProfile, source, what));
+                        giverProfile, source, what, kind));
             } catch (IllegalPluginAccessException | IllegalStateException disabled) {
                 // shutting down
             }
@@ -108,7 +109,7 @@ public final class EconGuardService implements EconGuardAPI {
         }
         try {
             monitor.received(new PatternChecks.Received(player, name, profile, giver, giverName, giverProfile, source,
-                    what));
+                    what, kind));
         } catch (Throwable throwable) {
             plugin.getLogger().warning("EconGuard failed to check what " + player + " received: "
                     + throwable.getMessage());
@@ -144,7 +145,8 @@ public final class EconGuardService implements EconGuardAPI {
 
     private void received(ItemTransfer transfer) {
         received(transfer.to(), transfer.toName(), transfer.toProfile(), transfer.from(), transfer.fromName(),
-                transfer.fromProfile(), transfer.source(), shortText(transfer.describe()));
+                transfer.fromProfile(), transfer.source(), shortText(transfer.describe()),
+                "items" + Integer.toHexString(transfer.describe().hashCode()));
     }
 
     @Override
@@ -220,7 +222,7 @@ public final class EconGuardService implements EconGuardAPI {
                 try {
                     Bukkit.getScheduler().runTask(plugin, () -> recordSaleIncome(income, sold));
                 } catch (IllegalPluginAccessException | IllegalStateException disabled) {
-                    ledger.record(income); // shutting down: keep the row, only the checks are skipped
+                    ledger.record(monitor.isNoGain(income) ? counted(income, 0) : income); // shutting down: keep the row, only the checks are skipped
                 }
                 return;
             }

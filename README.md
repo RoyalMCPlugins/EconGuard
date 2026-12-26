@@ -195,8 +195,8 @@ toward neither velocity nor the young-account checks.
 (EconGuard fills it in itself for `/pay`). Everything else stays per person: flags, trade blocks, limits and account age
 are about whoever is behind the account, on all their profiles. Two kinds of rows stay in the history but count
 toward no flag: money moved between two profiles of one player, and money a coop member takes out of the coop bank that
-another member had put in. When the latter reaches the counterparty `threshold` within its window, staff get an
-alert. Rows from before this, and those whose profile nobody reported, show no profile; `profile:unknown` finds them.
+another member had put in. When the latter reaches the counterparty `threshold` within its window, or
+`young-incoming-transfer` within the velocity window for a young account, staff get an alert (each is off when that setting is). Rows from before this, and those whose profile nobody reported, show no profile; `profile:unknown` finds them.
 Without RoyalSkyblock none of this applies and there is nothing to set up.
 
 Alerts go to the console, to online `econguard.alerts` holders, and to the Discord webhook (flags to `discord-flag-webhook` when that is set; alerts in quick succession share one message). Staff with
@@ -339,7 +339,7 @@ bridge method up by reflection and skip the report when it is missing. `Trade` n
 `ItemTransfer` and `Trade`, two more arguments on `recordPurchase`, or by reflection the same static methods with two
 more strings at the end (own profile, the other side's). Pass the id from `RoyalSkyblockApi.activeProfileId`, or the one
 you stored with a listing, and null for a side you don't know. Never guess: a sale can be paid out while the
-seller plays another profile.
+seller plays another profile. These need an EconGuard newer than 2026.52.1; an older one lacks the methods.
 
 **The interface:**
 

@@ -1105,20 +1105,22 @@ public final class Ledger {
     }
 
     /**
-     * How much {@code receiver} took out of a coop bank since an epoch second that {@code depositor} had put in,
-     * see {@link CoopBank}. Blocks.
+     * How much {@code receiver} took out of a coop bank since an epoch second that {@code depositor} had put in, or
+     * any other member when null, see {@link CoopBank}. Blocks.
      */
     public double coopShares(UUID receiver, UUID depositor, long since) {
         flushBeforeRead();
         try (Connection connection = connection();
              PreparedStatement select = connection.prepareStatement("SELECT SUM(amount) FROM econguard_ledger"
-                     + " WHERE uuid = ? AND created_at >= ? AND incoming = 1 AND counterparty = ? AND source = ?"
-                     + " AND action = ?")) {
+                     + " WHERE uuid = ? AND created_at >= ? AND incoming = 1 AND source = ? AND action = ?"
+                     + (depositor == null ? "" : " AND counterparty = ?"))) {
             select.setString(1, receiver.toString());
             select.setLong(2, since);
-            select.setString(3, depositor.toString());
-            select.setString(4, CoopBank.SOURCE);
-            select.setString(5, CoopBank.ACTION);
+            select.setString(3, CoopBank.SOURCE);
+            select.setString(4, CoopBank.ACTION);
+            if (depositor != null) {
+                select.setString(5, depositor.toString());
+            }
             try (ResultSet rs = select.executeQuery()) {
                 return rs.next() ? rs.getDouble(1) : 0;
             }

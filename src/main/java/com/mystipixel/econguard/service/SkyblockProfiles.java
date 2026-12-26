@@ -4,6 +4,7 @@ import com.mystipixel.econguard.api.MoneyEvent;
 import com.mystipixel.econguard.data.CoopBank;
 import com.mystipixel.royalcommon.profile.Skyblock;
 import com.mystipixel.royalcommon.profile.SkyblockProfile;
+import org.bukkit.Bukkit;
 import org.bukkit.plugin.IllegalPluginAccessException;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -16,6 +17,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * What RoyalSkyblock says about profiles. Without it every answer is "no" or "unknown", and EconGuard works as on
@@ -24,9 +26,12 @@ import java.util.concurrent.TimeoutException;
 public final class SkyblockProfiles {
 
     private static final long READ_SECONDS = 3;
+    // an RCON command is answered on the main thread
+    private static final long READ_SECONDS_ON_MAIN = 1;
 
     private final JavaPlugin plugin;
     private final Skyblock skyblock;
+    private final AtomicBoolean warned = new AtomicBoolean();
 
     public SkyblockProfiles(JavaPlugin plugin, Skyblock skyblock) {
         this.plugin = plugin;
@@ -75,6 +80,13 @@ public final class SkyblockProfiles {
                     // shutting down
                 }
             }
+        }).exceptionally(unread -> {
+            if (warned.compareAndSet(false, true)) {
+                plugin.getLogger().warning("RoyalSkyblock could not say whether " + player + "'s profile " + profile
+                        + " is Ironman, so staff are not told what it received. Later cases are not logged. "
+                        + unread.getMessage());
+            }
+            return null;
         });
     }
 
@@ -89,7 +101,8 @@ public final class SkyblockProfiles {
         }
         List<CompletableFuture<List<SkyblockProfile>>> answers = players.stream().map(skyblock::profilesOf).toList();
         try {
-            CompletableFuture.allOf(answers.toArray(CompletableFuture[]::new)).get(READ_SECONDS, TimeUnit.SECONDS);
+            CompletableFuture.allOf(answers.toArray(CompletableFuture[]::new)).get(
+                    Bukkit.isPrimaryThread() ? READ_SECONDS_ON_MAIN : READ_SECONDS, TimeUnit.SECONDS);
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
         } catch (ExecutionException | TimeoutException unread) {

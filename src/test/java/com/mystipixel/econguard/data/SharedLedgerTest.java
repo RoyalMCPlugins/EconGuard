@@ -774,6 +774,9 @@ class SharedLedgerTest {
         fillForUpgrade(mysql("a", database));
         try (Connection c = DriverManager.getConnection(mysqlUrl(database), user(), password())) {
             withoutProfiles(c);
+            try (Statement st = c.createStatement()) { // the server was killed between the two columns
+                st.executeUpdate("ALTER TABLE econguard_ledger ADD COLUMN profile VARCHAR(64)");
+            }
         }
         assertOldRowHasNoProfile(mysql("a", database));
     }

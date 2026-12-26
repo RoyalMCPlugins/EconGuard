@@ -186,6 +186,9 @@ alerts:
   # Only with RoyalSkyblock: %player% took this much out of a coop bank that %counterparty% had put in, at least
   # detection.counterparty.threshold within its window. Members share that money, so it is an alert, not a flag.
   coop-bank: "&c[EconGuard] &e%player% &7took &f%amount% &7out of a coop bank that &f%counterparty% &7had put in, within %minutes%m. Review: &f/econguard pair %player% %counterparty%"
+  # The same for a young account, from every member together: at least detection.young-incoming-transfer within
+  # detection.velocity.window-minutes.
+  coop-bank-young: "&c[EconGuard] &e%player% &7(new account) took &f%amount% &7out of a coop bank that others had put in, within %minutes%m. Review: &f/econguard who-paid %player%"
   # %reason% is one of the reasons below.
   flagged: "&4[EconGuard] FLAGGED &e%player% &7- %reason%. &7Review: &f/econguard history %player%"
 

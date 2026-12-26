@@ -108,6 +108,7 @@ detection:
 
   # Counterparty correlation: if the same payer funds the same receiver at/above this total within the
   # window, both are flagged for collusion (catches RMT rings regardless of account age). 0 = off.
+  # With RoyalSkyblock, coop bank money one member put in and another took out only alerts staff at this total.
   counterparty:
     enabled: true
     window-minutes: 60
@@ -135,7 +136,8 @@ detection:
   # they were on. Staff are alerted; nobody is flagged for it.
   ironman-gains:
     enabled: true
-    # After an alert, no other about the same giver and the same profile for this many minutes.
+    # After an alert, no other about the same giver and profile for this many minutes, unless it is about an amount
+    # with more or fewer digits, or about other items.
     repeat-minutes: 60
 
   # Items that change hands in a trade. Each side's items are valued, and the player who came out ahead

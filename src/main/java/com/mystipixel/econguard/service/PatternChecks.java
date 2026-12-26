@@ -33,9 +33,13 @@ final class PatternChecks {
         void whenKnown(UUID player, java.util.function.Consumer<Boolean> young);
     }
 
-    /** What reached {@code player} on {@code profile}; the profiles are null when unknown. */
+    /**
+     * What reached {@code player} on {@code profile}; the profiles are null when unknown.
+     *
+     * @param kind what one alert covers for a while: a small payment must not hide a large one, or other items
+     */
     record Received(UUID player, String name, String profile, UUID giver, String giverName, String giverProfile,
-                    String source, String what) {
+                    String source, String what, String kind) {
     }
 
     private static final long HOUR = 3600L;
@@ -121,7 +125,7 @@ final class PatternChecks {
                 || !plugin.getConfig().getBoolean("detection.ironman-gains.enabled", true)) {
             return;
         }
-        String key = "ironman:" + received.giver() + ">" + received.profile();
+        String key = "ironman:" + received.giver() + ">" + received.profile() + ":" + received.kind();
         long since = now() - ironmanRepeat();
         if (announcedSince(key, since)) {
             return;
@@ -141,8 +145,9 @@ final class PatternChecks {
         return 60L * Math.max(1L, plugin.getConfig().getLong("detection.ironman-gains.repeat-minutes", 60L));
     }
 
-    /** A coop member took out what another had put in: normal in a coop, so staff only hear of large totals. */
+    /** A coop member took out what others had put in: normal in a coop, so staff only hear of large totals. */
     void coopShare(MoneyEvent event) {
+        coopSharesOfYoung(event);
         double threshold = plugin.getConfig().getDouble("detection.counterparty.threshold", 500_000_000.0);
         if (!(threshold > 0) || !plugin.getConfig().getBoolean("detection.counterparty.enabled", true)) {
             return;
@@ -162,6 +167,29 @@ final class PatternChecks {
                         "counterparty", name(event.counterpartyName()), "amount", money(total),
                         "minutes", String.valueOf(minutes)));
             }
+        });
+    }
+
+    // a new account that would be flagged for this much from anywhere else, whoever put it in
+    private void coopSharesOfYoung(MoneyEvent event) {
+        double threshold = plugin.getConfig().getDouble("detection.young-incoming-transfer", 50_000_000.0);
+        long minutes = Math.max(1L, plugin.getConfig().getLong("detection.velocity.window-minutes", 30L));
+        UUID player = event.player();
+        String key = "coop-young:" + player;
+        long since = Math.max(now() - minutes * 60L, ledger.clearedAt(player) + 1);
+        if (!(threshold > 0) || announcedSince(key, since)) {
+            return;
+        }
+        ages.whenKnown(player, young -> {
+            if (!young) {
+                return;
+            }
+            read(key, () -> ledger.coopShares(player, null, since), total -> {
+                if (total >= threshold && !announcedSince(key, since)) {
+                    announce(key, since, messages.get("alerts.coop-bank-young", "player", name(event.playerName()),
+                            "amount", money(total), "minutes", String.valueOf(minutes)));
+                }
+            });
         });
     }
 
@@ -268,7 +296,8 @@ final class PatternChecks {
     /** Forgets what was announced longer ago than any window. */
     void sweep() {
         long oldest = now() - Math.max(ironmanRepeat(), Math.max(
-                60L * plugin.getConfig().getLong("detection.counterparty.window-minutes", 60L),
+                60L * Math.max(plugin.getConfig().getLong("detection.counterparty.window-minutes", 60L),
+                        plugin.getConfig().getLong("detection.velocity.window-minutes", 30L)),
                 HOUR * Math.max(hours("detection.many-payers.window-hours", 24),
                         hours("detection.returned-items.window-hours", 48))));
         announced.values().removeIf(time -> time < oldest);
