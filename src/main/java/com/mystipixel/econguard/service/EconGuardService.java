@@ -9,6 +9,7 @@ import com.mystipixel.econguard.api.Trade;
 import com.mystipixel.econguard.data.CountedNote;
 import com.mystipixel.econguard.data.ItemNote;
 import com.mystipixel.econguard.data.Ledger;
+import com.mystipixel.econguard.util.Text;
 import org.bukkit.Bukkit;
 import org.bukkit.plugin.IllegalPluginAccessException;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -49,7 +50,7 @@ public final class EconGuardService implements EconGuardAPI {
         try {
             // the ledger queue is thread-safe, so the row is kept even if the bounce below cannot run
             // (an async caller during shutdown)
-            ledger.record(event);
+            ledger.record(monitor.isNoGain(event) ? counted(event, 0) : event);
         } catch (Throwable throwable) {
             plugin.getLogger().warning("EconGuard could not record a money event for "
                     + event.player() + ": " + throwable.getMessage());
@@ -58,14 +59,18 @@ public final class EconGuardService implements EconGuardAPI {
         // analysis reads Bukkit player state, so it is main-thread only
         if (!Bukkit.isPrimaryThread()) {
             try {
-                Bukkit.getScheduler().runTask(plugin, () -> analyze(event));
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    analyze(event);
+                    received(event);
+                });
             } catch (IllegalPluginAccessException | IllegalStateException disabled) {
                 // shutting down: the row is saved, only the analysis is skipped
             }
             return;
         }
         analyze(event);
-        if (event.incoming()) {
+        received(event);
+        if (event.incoming() && !monitor.isNoGain(event)) {
             dealt(event.player(), event.playerName(), event.counterparty(), event.counterpartyName());
         }
     }
@@ -79,6 +84,46 @@ public final class EconGuardService implements EconGuardAPI {
         }
     }
 
+    private void received(MoneyEvent event) {
+        if (event.incoming() && event.amount() > 0) {
+            received(event.player(), event.playerName(), event.profile(), event.counterparty(),
+                    event.counterpartyName(), event.counterpartyProfile(), event.source(), money(event.amount()));
+        }
+    }
+
+    // what: as it goes into the alert, so a caller's own words must be literal by now
+    private void received(UUID player, String name, String profile, UUID giver, String giverName, String giverProfile,
+                          String source, String what) {
+        if (profile == null) {
+            return;
+        }
+        if (!Bukkit.isPrimaryThread()) {
+            try {
+                Bukkit.getScheduler().runTask(plugin, () -> received(player, name, profile, giver, giverName,
+                        giverProfile, source, what));
+            } catch (IllegalPluginAccessException | IllegalStateException disabled) {
+                // shutting down
+            }
+            return;
+        }
+        try {
+            monitor.received(new PatternChecks.Received(player, name, profile, giver, giverName, giverProfile, source,
+                    what));
+        } catch (Throwable throwable) {
+            plugin.getLogger().warning("EconGuard failed to check what " + player + " received: "
+                    + throwable.getMessage());
+        }
+    }
+
+    private String money(double amount) {
+        return Text.money(amount, plugin.getConfig().getString("currency-symbol", "$"));
+    }
+
+    // long lists are in the history
+    private static String shortText(String items) {
+        return Text.literal(items.length() > 100 ? items.substring(0, 100) + "..." : items);
+    }
+
     @Override
     public void record(ItemTransfer transfer) {
         if (transfer == null || !transfer.valid()) {
@@ -89,12 +134,17 @@ public final class EconGuardService implements EconGuardAPI {
             // item data and prices are read on the main thread; off it the transfer is kept without a value
             ItemWorth worth = valuing() && Bukkit.isPrimaryThread() ? prices.worth(transfer.items()) : null;
             // one direction only says nothing about what came back, so nothing is counted
-            writeItems(transfer.from(), transfer.fromName(), transfer.to(), transfer.toName(), transfer.source(),
-                    transfer.describe(), worth, transfer.note(), 0);
+            writeItems(transfer, worth, 0);
+            received(transfer);
         } catch (Throwable throwable) {
             plugin.getLogger().warning("EconGuard could not record an item transfer from "
                     + transfer.from() + ": " + throwable.getMessage());
         }
+    }
+
+    private void received(ItemTransfer transfer) {
+        received(transfer.to(), transfer.toName(), transfer.toProfile(), transfer.from(), transfer.fromName(),
+                transfer.fromProfile(), transfer.source(), shortText(transfer.describe()));
     }
 
     @Override
@@ -116,28 +166,40 @@ public final class EconGuardService implements EconGuardAPI {
     @Override
     public void recordPurchase(UUID buyer, String buyerName, UUID seller, String sellerName, String source,
                                double paid, List<org.bukkit.inventory.ItemStack> items, String text) {
-        if (buyer == null || seller == null || buyer.equals(seller) || !(paid >= 0) || Double.isInfinite(paid)) {
+        recordPurchase(buyer, buyerName, seller, sellerName, source, paid, items, text, null, null);
+    }
+
+    @Override
+    public void recordPurchase(UUID buyer, String buyerName, UUID seller, String sellerName, String source,
+                               double paid, List<org.bukkit.inventory.ItemStack> items, String text,
+                               String buyerProfile, String sellerProfile) {
+        if (buyer == null || seller == null || !(paid >= 0) || Double.isInfinite(paid)) {
             return;
         }
         try {
             if (!Bukkit.isPrimaryThread()) {
                 Bukkit.getScheduler().runTask(plugin, () -> recordPurchase(buyer, buyerName, seller, sellerName,
-                        source, paid, items, text));
+                        source, paid, items, text, buyerProfile, sellerProfile));
                 return;
             }
+            ItemTransfer bought = ItemTransfer.of(seller, sellerName, buyer, buyerName, source, items)
+                    .description(text).profiles(sellerProfile, buyerProfile);
+            if (!bought.valid()) {
+                return;
+            }
+            received(bought);
             // without a value the payment row already names the item, so there is nothing to add
             if (!weighingSales()) {
                 return;
             }
-            ItemTransfer bought = ItemTransfer.of(seller, sellerName, buyer, buyerName, source, items).description(text);
-            if (!bought.valid()) {
+            ItemWorth worth = prices.worth(bought.items());
+            if (buyer.equals(seller)) {
+                writeItems(bought, worth, 0); // from one profile of theirs to another: nobody gained
                 return;
             }
-            ItemWorth worth = prices.worth(bought.items());
             boolean counting = plugin.getConfig().getBoolean("detection.item-transfers.count-as-money", true);
             double gain = TradeMath.bargain(paid, worth, saleGap());
-            MoneyEvent received = writeItems(seller, sellerName, buyer, buyerName, bought.source(), bought.describe(),
-                    worth, null, counting ? gain : 0);
+            MoneyEvent received = writeItems(bought, worth, counting ? gain : 0);
             checkGain(received, gain, counting);
             monitor.movedPrice(buyer, buyerName, sellerName, bought.source(), gain,
                     TradeMath.bargain(paid, prices.steadyWorth(bought.items()), saleGap()));
@@ -162,7 +224,7 @@ public final class EconGuardService implements EconGuardAPI {
                 }
                 return;
             }
-            if (!weighingSales() || !income.incoming()) {
+            if (!weighingSales() || !income.incoming() || monitor.isNoGain(income)) {
                 record(income);
                 return;
             }
@@ -170,6 +232,7 @@ public final class EconGuardService implements EconGuardAPI {
             ItemWorth worth = prices.worth(items);
             double gain = TradeMath.saleGain(income.amount(), worth, saleGap());
             recordCoins(income, gain, worth.value());
+            received(income);
             monitor.movedPrice(income.player(), income.playerName(), income.counterpartyName(), income.source(), gain,
                     TradeMath.saleGain(income.amount(), prices.steadyWorth(items), saleGap()));
             dealt(income.player(), income.playerName(), income.counterparty(), income.counterpartyName());
@@ -207,6 +270,7 @@ public final class EconGuardService implements EconGuardAPI {
             recordCoins(coins, valuing && coins.incoming()
                     ? TradeMath.coinGain(coins.amount(), first ? firstWorth : secondWorth, first ? secondWorth : firstWorth)
                     : coins.amount());
+            received(coins);
         }
         boolean counting = valuing && plugin.getConfig().getBoolean("detection.item-transfers.count-as-money", true);
         double firstGain = valuing
@@ -215,12 +279,22 @@ public final class EconGuardService implements EconGuardAPI {
                 ? TradeMath.itemGain(trade.secondPaid(), trade.firstPaid(), secondWorth, firstWorth) : 0;
 
         // the first player's items reach the second, so the second player's gain rides on that row
-        MoneyEvent toSecond = trade.firstGave().isEmpty() ? null : writeItems(trade.first(), trade.firstName(),
-                trade.second(), trade.secondName(), trade.source(), text(trade.firstText(), trade.firstGave()),
-                firstWorth, trade.note(), counting ? secondGain : 0);
-        MoneyEvent toFirst = trade.secondGave().isEmpty() ? null : writeItems(trade.second(), trade.secondName(),
-                trade.first(), trade.firstName(), trade.source(), text(trade.secondText(), trade.secondGave()),
-                secondWorth, trade.note(), counting ? firstGain : 0);
+        ItemTransfer fromFirst = ItemTransfer.of(trade.first(), trade.firstName(), trade.second(), trade.secondName(),
+                trade.source(), trade.firstGave()).description(trade.firstText()).note(trade.note())
+                .profiles(trade.firstProfile(), trade.secondProfile());
+        ItemTransfer fromSecond = ItemTransfer.of(trade.second(), trade.secondName(), trade.first(), trade.firstName(),
+                trade.source(), trade.secondGave()).description(trade.secondText()).note(trade.note())
+                .profiles(trade.secondProfile(), trade.firstProfile());
+        MoneyEvent toSecond = trade.firstGave().isEmpty() ? null
+                : writeItems(fromFirst, firstWorth, counting ? secondGain : 0);
+        MoneyEvent toFirst = trade.secondGave().isEmpty() ? null
+                : writeItems(fromSecond, secondWorth, counting ? firstGain : 0);
+        if (toSecond != null) {
+            received(fromFirst);
+        }
+        if (toFirst != null) {
+            received(fromSecond);
+        }
         if (!valuing) {
             return;
         }
@@ -278,7 +352,8 @@ public final class EconGuardService implements EconGuardAPI {
         } else if (gain > 0) {
             analyze(MoneyEvent.builder(coins.player(), coins.playerName()).source(coins.source())
                     .action(coins.action()).amount(gain).incoming(coins.incoming())
-                    .counterparty(coins.counterparty(), coins.counterpartyName()).build());
+                    .counterparty(coins.counterparty(), coins.counterpartyName())
+                    .profiles(coins.profile(), coins.counterpartyProfile()).build());
         }
         // The sale looks fair, but the items may have been the buyer's to begin with (dropped to an alt
         // and bought back), so a new account paid this much is still shown to staff.
@@ -297,15 +372,12 @@ public final class EconGuardService implements EconGuardAPI {
         return MoneyEvent.builder(coins.player(), coins.playerName()).source(coins.source()).action(coins.action())
                 .amount(coins.amount()).incoming(coins.incoming())
                 .counterparty(coins.counterparty(), coins.counterpartyName()).item(coins.item())
-                .balanceAfter(coins.balanceAfter()).note(CountedNote.encode(gain, coins.note())).build();
+                .balanceAfter(coins.balanceAfter()).note(CountedNote.encode(gain, coins.note()))
+                .profiles(coins.profile(), coins.counterpartyProfile()).build();
     }
 
     private boolean valuing() {
         return prices != null && plugin.getConfig().getBoolean("detection.item-transfers.enabled", true);
-    }
-
-    private static String text(String callers, List<org.bukkit.inventory.ItemStack> stacks) {
-        return ItemTransfer.of(null, null, null, null, null, stacks).description(callers).describe();
     }
 
     /** The money rows of a trade: each player's net coins, as trade plugins have always reported them. */
@@ -317,16 +389,17 @@ public final class EconGuardService implements EconGuardAPI {
         return List.of(
                 MoneyEvent.builder(trade.first(), trade.firstName()).source(trade.source()).action("trade")
                         .amount(Math.abs(net)).incoming(net > 0)
-                        .counterparty(trade.second(), trade.secondName()).build(),
+                        .counterparty(trade.second(), trade.secondName())
+                        .profiles(trade.firstProfile(), trade.secondProfile()).build(),
                 MoneyEvent.builder(trade.second(), trade.secondName()).source(trade.source()).action("trade")
                         .amount(Math.abs(net)).incoming(net < 0)
-                        .counterparty(trade.first(), trade.firstName()).build());
+                        .counterparty(trade.first(), trade.firstName())
+                        .profiles(trade.secondProfile(), trade.firstProfile()).build());
     }
 
     // writes both rows of one direction and returns the receiver's
-    private MoneyEvent writeItems(UUID from, String fromName, UUID to, String toName, String source, String items,
-                                  ItemWorth worth, String note, double counted) {
-        List<MoneyEvent> rows = itemRows(from, fromName, to, toName, source, items, worth, note, counted);
+    private MoneyEvent writeItems(ItemTransfer items, ItemWorth worth, double counted) {
+        List<MoneyEvent> rows = itemRows(items, worth, counted);
         for (MoneyEvent row : rows) {
             ledger.record(row, Ledger.ITEMS);
         }
@@ -338,15 +411,17 @@ public final class EconGuardService implements EconGuardAPI {
      * amount is the item value the checks count for the receiver, 0 on the giver's row; what the items
      * were worth goes in the note.
      */
-    static List<MoneyEvent> itemRows(UUID from, String fromName, UUID to, String toName, String source,
-                                     String items, ItemWorth worth, String note, double counted) {
-        String kept = worth == null ? note : new ItemNote(worth.value(), worth.unvalued()).encode(note);
-        MoneyEvent.Builder gave = MoneyEvent.builder(from, fromName)
-                .source(source).action(ITEM_ACTION).amount(0).incoming(false)
-                .counterparty(to, toName).item(items);
-        MoneyEvent.Builder got = MoneyEvent.builder(to, toName)
-                .source(source).action(ITEM_ACTION).amount(counted).incoming(true)
-                .counterparty(from, fromName).item(items);
+    static List<MoneyEvent> itemRows(ItemTransfer items, ItemWorth worth, double counted) {
+        String kept = worth == null ? items.note() : new ItemNote(worth.value(), worth.unvalued()).encode(items.note());
+        String text = items.describe();
+        MoneyEvent.Builder gave = MoneyEvent.builder(items.from(), items.fromName())
+                .source(items.source()).action(ITEM_ACTION).amount(0).incoming(false)
+                .counterparty(items.to(), items.toName()).item(text)
+                .profiles(items.fromProfile(), items.toProfile());
+        MoneyEvent.Builder got = MoneyEvent.builder(items.to(), items.toName())
+                .source(items.source()).action(ITEM_ACTION).amount(counted).incoming(true)
+                .counterparty(items.from(), items.fromName()).item(text)
+                .profiles(items.toProfile(), items.fromProfile());
         if (kept != null) {
             gave.note(kept);
             got.note(kept);

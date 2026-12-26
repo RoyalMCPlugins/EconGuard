@@ -67,6 +67,9 @@ public final class ConfigValidator {
         if (config.getInt("detection.many-payers.payers", 4) < 2) {
             warn("detection.many-payers.payers is below 2; 2 is used instead.");
         }
+        if (config.getLong("detection.ironman-gains.repeat-minutes", 60L) < 1) {
+            warn("detection.ironman-gains.repeat-minutes is below 1; 1 is used instead.");
+        }
         org.bukkit.configuration.ConfigurationSection values = config.getConfigurationSection("item-values");
         if (values != null) {
             for (String key : values.getKeys(false)) {

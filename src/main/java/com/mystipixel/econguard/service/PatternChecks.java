@@ -1,6 +1,7 @@
 package com.mystipixel.econguard.service;
 
 import com.mystipixel.econguard.api.MoneyEvent;
+import com.mystipixel.econguard.data.CoopBank;
 import com.mystipixel.econguard.data.Ledger;
 import com.mystipixel.econguard.message.MessageManager;
 import com.mystipixel.econguard.util.Text;
@@ -22,7 +23,7 @@ import java.util.concurrent.RejectedExecutionException;
 
 /**
  * Patterns that only show over several payments, looked up in the ledger, so they cover every server sharing
- * it and survive a restart. Both can have an innocent reason: they alert staff and never raise a flag. Called
+ * it and survive a restart. All can have an innocent reason: they alert staff and never raise a flag. Called
  * on the main thread; the ledger is read on {@code checks}.
  */
 final class PatternChecks {
@@ -30,6 +31,11 @@ final class PatternChecks {
     /** Tells whether an account is young, on the main thread, once that is known. */
     interface Ages {
         void whenKnown(UUID player, java.util.function.Consumer<Boolean> young);
+    }
+
+    /** What reached {@code player} on {@code profile}; the profiles are null when unknown. */
+    record Received(UUID player, String name, String profile, UUID giver, String giverName, String giverProfile,
+                    String source, String what) {
     }
 
     private static final long HOUR = 3600L;
@@ -40,6 +46,7 @@ final class PatternChecks {
     private final Ledger ledger;
     private final Alerter alerter;
     private final MessageManager messages;
+    private final SkyblockProfiles profiles;
     private final Clock clock;
     private final Executor checks;
     private final Ages ages;
@@ -47,12 +54,13 @@ final class PatternChecks {
     // when each pattern was last announced, by receiver or pair; main thread only
     private final Map<String, Long> announced = new HashMap<>();
 
-    PatternChecks(JavaPlugin plugin, Ledger ledger, Alerter alerter, MessageManager messages, Clock clock,
-                  Executor checks, Ages ages) {
+    PatternChecks(JavaPlugin plugin, Ledger ledger, Alerter alerter, MessageManager messages,
+                  SkyblockProfiles profiles, Clock clock, Executor checks, Ages ages) {
         this.plugin = plugin;
         this.ledger = ledger;
         this.alerter = alerter;
         this.messages = messages;
+        this.profiles = profiles;
         this.clock = clock;
         this.checks = checks;
         this.ages = ages;
@@ -105,6 +113,58 @@ final class PatternChecks {
         }
     }
 
+    /** An Ironman profile got something it did not earn itself. */
+    void received(Received received) {
+        boolean own = received.player().equals(received.giver());
+        if (received.giver() == null || received.profile() == null
+                || own && (received.giverProfile() == null || received.giverProfile().equalsIgnoreCase(received.profile()))
+                || !plugin.getConfig().getBoolean("detection.ironman-gains.enabled", true)) {
+            return;
+        }
+        String key = "ironman:" + received.giver() + ">" + received.profile();
+        long since = now() - ironmanRepeat();
+        if (announcedSince(key, since)) {
+            return;
+        }
+        profiles.ifIronman(received.player(), received.profile(), () -> {
+            if (announcedSince(key, since)) {
+                return;
+            }
+            String[] values = {"player", name(received.name()), "what", received.what(),
+                    "counterparty", name(received.giverName()), "source", Text.literal(received.source())};
+            announce(key, since, own ? messages.get("alerts.ironman-gain-own", values)
+                    : messages.get("alerts.ironman-gain", values));
+        });
+    }
+
+    private long ironmanRepeat() {
+        return 60L * Math.max(1L, plugin.getConfig().getLong("detection.ironman-gains.repeat-minutes", 60L));
+    }
+
+    /** A coop member took out what another had put in: normal in a coop, so staff only hear of large totals. */
+    void coopShare(MoneyEvent event) {
+        double threshold = plugin.getConfig().getDouble("detection.counterparty.threshold", 500_000_000.0);
+        if (!(threshold > 0) || !plugin.getConfig().getBoolean("detection.counterparty.enabled", true)) {
+            return;
+        }
+        long minutes = Math.max(1L, plugin.getConfig().getLong("detection.counterparty.window-minutes", 60L));
+        UUID player = event.player();
+        UUID depositor = event.counterparty();
+        String key = "coop:" + depositor + ">" + player;
+        long since = Math.max(now() - minutes * 60L,
+                Math.max(ledger.clearedAt(player), ledger.clearedAt(depositor)) + 1);
+        if (announcedSince(key, since)) {
+            return;
+        }
+        read(key, () -> ledger.coopShares(player, depositor, since), total -> {
+            if (total >= threshold && !announcedSince(key, since)) {
+                announce(key, since, messages.get("alerts.coop-bank", "player", name(event.playerName()),
+                        "counterparty", name(event.counterpartyName()), "amount", money(total),
+                        "minutes", String.valueOf(minutes)));
+            }
+        });
+    }
+
     // once per window, whichever server sharing the ledger sees it first, also after a restart
     private void announce(String key, long since, String message) {
         announced.put(key, now());
@@ -141,6 +201,9 @@ final class PatternChecks {
             Set<String> toA = new HashSet<>();
             Set<String> toB = new HashSet<>();
             for (Ledger.Row row : rows) {
+                if (CoopBank.isUncountedShare(row.event())) {
+                    continue; // the coop's money, not paid by one to the other
+                }
                 boolean received = row.event().player().equals(a);
                 if (row.items()) {
                     (received ? toA : toB).addAll(items(row.event().item()));
@@ -204,15 +267,21 @@ final class PatternChecks {
 
     /** Forgets what was announced longer ago than any window. */
     void sweep() {
-        long oldest = now() - HOUR * Math.max(hours("detection.many-payers.window-hours", 24),
-                hours("detection.returned-items.window-hours", 48));
+        long oldest = now() - Math.max(ironmanRepeat(), Math.max(
+                60L * plugin.getConfig().getLong("detection.counterparty.window-minutes", 60L),
+                HOUR * Math.max(hours("detection.many-payers.window-hours", 24),
+                        hours("detection.returned-items.window-hours", 48))));
         announced.values().removeIf(time -> time < oldest);
     }
 
     // announced already for this window; a clear by staff starts it over
     private boolean recently(String key, long hours, UUID first, UUID second) {
+        return announcedSince(key, since(hours, first, second));
+    }
+
+    private boolean announcedSince(String key, long since) {
         Long last = announced.get(key);
-        return last != null && last >= since(hours, first, second);
+        return last != null && last >= since;
     }
 
     private long since(long hours, UUID first, UUID second) {

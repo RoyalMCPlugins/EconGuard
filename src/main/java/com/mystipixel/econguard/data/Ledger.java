@@ -22,6 +22,7 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Queue;
@@ -43,7 +44,7 @@ public final class Ledger {
 
     public enum Type { SQLITE, MYSQL }
 
-    static final int SCHEMA_VERSION = 8;
+    static final int SCHEMA_VERSION = 9;
 
     /** What a ledger row measures: money that moved, or items that changed hands. */
     public static final String MONEY = "money";
@@ -70,8 +71,9 @@ public final class Ledger {
             """;
     private static final String INSERT_SQL = """
             INSERT INTO econguard_ledger (uuid, username, source, action, amount, incoming,
-                                counterparty, counterparty_name, item, balance_after, note, created_at, kind)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                counterparty, counterparty_name, item, balance_after, note, created_at, kind,
+                                profile, counterparty_profile)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
     private record Queued(MoneyEvent event, long time, int attempts, String kind) {
@@ -173,6 +175,9 @@ public final class Ledger {
             // was never ours to upgrade and is created here
             createTables(connection);
             addKindColumn(connection);
+            // rows from before keep them empty: which profile they were on is not known
+            addColumn(connection, "econguard_ledger", "profile", "VARCHAR(64)");
+            addColumn(connection, "econguard_ledger", "counterparty_profile", "VARCHAR(64)");
             createFlagHistory(connection);
             createAccounts(connection);
             addColumn(connection, "econguard_flags", "note", "VARCHAR(512)");
@@ -891,6 +896,8 @@ public final class Ledger {
         statement.setString(11, fit(event.note(), 1024));
         statement.setLong(12, createdAt);
         statement.setString(13, kind);
+        statement.setString(14, fit(event.profile(), 64));
+        statement.setString(15, fit(event.counterpartyProfile(), 64));
     }
 
     // the MySQL column sizes; a longer value from a third-party caller would fail its insert
@@ -944,11 +951,16 @@ public final class Ledger {
             where.append(" AND counterparty = ?");
             values.add(filter.with().toString());
         }
+        if (filter.profiles() != null) {
+            where.append(filter.profiles().isEmpty() ? " AND profile IS NULL" : " AND ("
+                    + String.join(" OR ", Collections.nCopies(filter.profiles().size(), "profile LIKE ?")) + ")");
+            filter.profiles().forEach(start -> values.add(start + "%"));
+        }
         values.add(Math.max(1, limit));
         values.add(Math.max(0, filter.offset()));
         String sql = """
                 SELECT uuid, username, source, action, amount, incoming, counterparty, counterparty_name,
-                       item, balance_after, note, created_at, kind
+                       item, balance_after, note, created_at, kind, profile, counterparty_profile
                 FROM econguard_ledger WHERE uuid = ?%s ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?
                 """.formatted(where);
         List<Row> events = new ArrayList<>();
@@ -983,6 +995,7 @@ public final class Ledger {
                 .item(rs.getString("item"))
                 .balanceAfter(balanceAfter)
                 .note(rs.getString("note"))
+                .profiles(rs.getString("profile"), rs.getString("counterparty_profile"))
                 .build();
     }
 
@@ -1000,7 +1013,7 @@ public final class Ledger {
         flushBeforeRead();
         String sql = """
                 SELECT uuid, username, source, action, amount, incoming, counterparty, counterparty_name,
-                       item, balance_after, note, created_at, kind
+                       item, balance_after, note, created_at, kind, profile, counterparty_profile
                 FROM econguard_ledger
                 WHERE ((uuid = ? AND counterparty = ?) OR (uuid = ? AND counterparty = ?))%s
                 ORDER BY created_at DESC, id DESC LIMIT ?
@@ -1092,6 +1105,31 @@ public final class Ledger {
     }
 
     /**
+     * How much {@code receiver} took out of a coop bank since an epoch second that {@code depositor} had put in,
+     * see {@link CoopBank}. Blocks.
+     */
+    public double coopShares(UUID receiver, UUID depositor, long since) {
+        flushBeforeRead();
+        try (Connection connection = connection();
+             PreparedStatement select = connection.prepareStatement("SELECT SUM(amount) FROM econguard_ledger"
+                     + " WHERE uuid = ? AND created_at >= ? AND incoming = 1 AND counterparty = ? AND source = ?"
+                     + " AND action = ?")) {
+            select.setString(1, receiver.toString());
+            select.setLong(2, since);
+            select.setString(3, depositor.toString());
+            select.setString(4, CoopBank.SOURCE);
+            select.setString(5, CoopBank.ACTION);
+            try (ResultSet rs = select.executeQuery()) {
+                return rs.next() ? rs.getDouble(1) : 0;
+            }
+        } catch (SQLException exception) {
+            plugin.getLogger().warning("Could not total the coop bank money of " + receiver + ": "
+                    + exception.getMessage());
+            return 0;
+        }
+    }
+
+    /**
      * What each other player gave {@code receiver} since an epoch second, counted as {@link #receivedSince}
      * counts it, largest first. Blocks.
      */
@@ -1158,7 +1196,7 @@ public final class Ledger {
         try (Connection connection = connection();
              PreparedStatement select = connection.prepareStatement("""
                 SELECT uuid, username, source, action, amount, incoming, counterparty, counterparty_name,
-                       item, balance_after, note, created_at, kind
+                       item, balance_after, note, created_at, kind, profile, counterparty_profile
                 FROM econguard_ledger
                 WHERE ((uuid = ? AND counterparty = ?) OR (uuid = ? AND counterparty = ?))
                   AND incoming = 1 AND created_at >= ?

@@ -130,6 +130,14 @@ detection:
     window-hours: 48
     threshold: 50000000.0
 
+  # Only with RoyalSkyblock: an Ironman profile, which is meant to earn everything itself, received money or items
+  # from another player or from another profile of the same player. Seen for payments that come with the profile
+  # they were on. Staff are alerted; nobody is flagged for it.
+  ironman-gains:
+    enabled: true
+    # After an alert, no other about the same giver and the same profile for this many minutes.
+    repeat-minutes: 60
+
   # Items that change hands in a trade. Each side's items are valued, and the player who came out ahead
   # is checked as if they had been paid the difference.
   item-transfers:
