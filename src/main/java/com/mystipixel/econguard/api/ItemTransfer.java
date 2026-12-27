@@ -21,9 +21,12 @@ import java.util.UUID;
  * }</pre>
  *
  * @param description how the items read in the ledger; when null, {@link #describe()} names them by type
+ * @param fromProfile the id of the giver's RoyalSkyblock profile, or null when unknown
+ * @param toProfile   the same for the receiver
  */
 public record ItemTransfer(UUID from, String fromName, UUID to, String toName, String source,
-                           List<ItemStack> items, String description, String note) {
+                           List<ItemStack> items, String description, String note,
+                           String fromProfile, String toProfile) {
 
     public ItemTransfer {
         List<ItemStack> kept = new ArrayList<>();
@@ -36,6 +39,14 @@ public record ItemTransfer(UUID from, String fromName, UUID to, String toName, S
         }
         items = List.copyOf(kept);
         source = source == null || source.isBlank() ? Sources.OTHER : source;
+        fromProfile = Profiles.known(fromProfile);
+        toProfile = Profiles.known(toProfile);
+    }
+
+    /** A transfer whose profiles are not known. */
+    public ItemTransfer(UUID from, String fromName, UUID to, String toName, String source, List<ItemStack> items,
+                        String description, String note) {
+        this(from, fromName, to, toName, source, items, description, note, null, null);
     }
 
     public static ItemTransfer of(UUID from, String fromName, UUID to, String toName, String source,
@@ -46,16 +57,24 @@ public record ItemTransfer(UUID from, String fromName, UUID to, String toName, S
 
     /** The same transfer with the caller's own wording for the items (names, enchantments, contents). */
     public ItemTransfer description(String description) {
-        return new ItemTransfer(from, fromName, to, toName, source, items, description, note);
+        return new ItemTransfer(from, fromName, to, toName, source, items, description, note, fromProfile, toProfile);
     }
 
     public ItemTransfer note(String note) {
-        return new ItemTransfer(from, fromName, to, toName, source, items, description, note);
+        return new ItemTransfer(from, fromName, to, toName, source, items, description, note, fromProfile, toProfile);
     }
 
-    /** Whether there is anything to record: two different players and at least one item (or a description of them). */
+    /** The profiles the items left and reached, each null when unknown. */
+    public ItemTransfer profiles(String fromProfile, String toProfile) {
+        return new ItemTransfer(from, fromName, to, toName, source, items, description, note, fromProfile, toProfile);
+    }
+
+    /**
+     * Whether there is anything to record: two different players, or two profiles of one player, and at least one
+     * item (or a description of them).
+     */
     public boolean valid() {
-        return from != null && to != null && !from.equals(to)
+        return from != null && to != null && (!from.equals(to) || Profiles.differ(fromProfile, toProfile))
                 && (!items.isEmpty() || (description != null && !description.isBlank()));
     }
 

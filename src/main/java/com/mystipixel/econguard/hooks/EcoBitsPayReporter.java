@@ -18,6 +18,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 
 /**
  * Reports EcoBits pay commands ({@code /ecobits pay}, {@code /<currency> pay}, {@code /pay}) for the
@@ -31,11 +32,13 @@ public final class EcoBitsPayReporter implements Listener {
 
     private final EconGuardAPI ledger;
     private final BooleanSupplier enabled;
+    private final Function<UUID, String> profile;
     private Typed typed;
 
-    public EcoBitsPayReporter(EconGuardAPI ledger, BooleanSupplier enabled) {
+    public EcoBitsPayReporter(EconGuardAPI ledger, BooleanSupplier enabled, Function<UUID, String> profile) {
         this.ledger = ledger;
         this.enabled = enabled;
+        this.profile = profile;
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -72,7 +75,7 @@ public final class EcoBitsPayReporter implements Listener {
         }
         typed = null;
         for (MoneyEvent row : PayRows.transfer(command.payer(), command.payerName(), receiver.getUniqueId(),
-                receiver.getName(), amount.doubleValue())) {
+                receiver.getName(), amount.doubleValue(), profile)) {
             ledger.record(row);
         }
     }

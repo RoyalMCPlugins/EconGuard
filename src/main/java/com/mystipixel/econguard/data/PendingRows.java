@@ -153,6 +153,12 @@ final class PendingRows {
         // JSON has no NaN; a missing balance is written as null
         json.addProperty("balanceAfter", Double.isFinite(event.balanceAfter()) ? event.balanceAfter() : null);
         json.addProperty("note", event.note());
+        if (event.profile() != null) {
+            json.addProperty("profile", event.profile());
+        }
+        if (event.counterpartyProfile() != null) {
+            json.addProperty("counterpartyProfile", event.counterpartyProfile());
+        }
         return json.toString();
     }
 
@@ -171,7 +177,9 @@ final class PendingRows {
                 string(json, "counterpartyName"),
                 string(json, "item"),
                 balance == null || balance.isJsonNull() ? Double.NaN : balance.getAsDouble(),
-                string(json, "note"));
+                string(json, "note"),
+                string(json, "profile"),
+                string(json, "counterpartyProfile"));
         String kind = string(json, "kind");
         return new Entry(event, json.get("time").getAsLong(), json.has("attempts") ? json.get("attempts").getAsInt() : 0,
                 Ledger.ITEMS.equals(kind) ? Ledger.ITEMS : Ledger.MONEY);

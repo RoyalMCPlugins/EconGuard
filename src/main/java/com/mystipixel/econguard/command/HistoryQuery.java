@@ -4,6 +4,7 @@ import com.mystipixel.econguard.data.HistoryFilter;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -11,11 +12,13 @@ import java.util.UUID;
  *
  * @param since epoch second, or 0
  * @param with  the other player's name, or null
+ * @param profile the profile as typed, or null
  * @param text  the filters as typed, without the page
  */
-record HistoryQuery(int page, String source, long since, double min, String with, String text) {
+record HistoryQuery(int page, String source, long since, double min, String with, String profile, String text) {
 
-    static final List<String> KEYS = List.of("page:", "source:", "since:", "min:", "with:");
+    static final String PROFILE = "profile:";
+    static final List<String> KEYS = List.of("page:", "source:", "since:", "min:", "with:", PROFILE);
     private static final int MAX_PAGE = 10_000;
 
     /** Null when a filter is unknown or its value makes no sense. */
@@ -25,6 +28,7 @@ record HistoryQuery(int page, String source, long since, double min, String with
         long since = 0;
         double min = 0;
         String with = null;
+        String profile = null;
         StringBuilder text = new StringBuilder();
         for (int i = from; i < args.length; i++) {
             int colon = args[i].indexOf(':');
@@ -50,6 +54,7 @@ record HistoryQuery(int page, String source, long since, double min, String with
                         }
                     }
                     case "with" -> with = value;
+                    case "profile" -> profile = value;
                     default -> {
                         return null;
                     }
@@ -59,11 +64,30 @@ record HistoryQuery(int page, String source, long since, double min, String with
             }
             text.append(' ').append(args[i]);
         }
-        return new HistoryQuery(page, source, since, min, with, text.toString());
+        return new HistoryQuery(page, source, since, min, with, profile, text.toString());
     }
 
-    HistoryFilter filter(UUID withPlayer, int limit) {
-        return new HistoryFilter(source, since, min, withPlayer, (page - 1) * limit);
+    HistoryFilter filter(UUID withPlayer, List<String> profiles, int limit) {
+        return new HistoryFilter(source, since, min, withPlayer, profiles, (page - 1) * limit);
+    }
+
+    /**
+     * The profile ids the filter means, for {@link HistoryFilter}: every one of that name (spaces may be typed as _), or
+     * the start of an id. Null when it is neither.
+     *
+     * @param names profile names by id
+     */
+    static List<String> profiles(String typed, Map<String, String> names) {
+        if (typed.equalsIgnoreCase("unknown")) {
+            return List.of();
+        }
+        List<String> named = names.entrySet().stream()
+                .filter(entry -> entry.getValue().replace(' ', '_').equalsIgnoreCase(typed.replace(' ', '_')))
+                .map(Map.Entry::getKey).toList();
+        if (!named.isEmpty()) {
+            return named;
+        }
+        return typed.matches("[0-9a-fA-F]{8}[0-9a-fA-F-]{0,28}") ? List.of(typed.toLowerCase(Locale.ROOT)) : null;
     }
 
     // 30m, 12h, 7d or 2w

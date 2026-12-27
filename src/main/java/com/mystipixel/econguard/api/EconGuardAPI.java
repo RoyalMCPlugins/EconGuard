@@ -49,6 +49,16 @@ public interface EconGuardAPI {
     }
 
     /**
+     * {@link #recordPurchase(UUID, String, UUID, String, String, double, List, String)} with the RoyalSkyblock
+     * profile the items went to and the one they came from, each null when unknown.
+     */
+    default void recordPurchase(UUID buyer, String buyerName, UUID seller, String sellerName, String source,
+                                double paid, List<org.bukkit.inventory.ItemStack> items, String text,
+                                String buyerProfile, String sellerProfile) {
+        recordPurchase(buyer, buyerName, seller, sellerName, source, paid, items, text);
+    }
+
+    /**
      * Record a seller's income from a sale together with the items it paid for. The row is kept as given;
      * the checks see the amount less what the items were worth, so a fair sale is no gain and a junk item
      * sold for a fortune is nearly all gain. Items with no price count for nothing. Call it from the main

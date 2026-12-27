@@ -8,11 +8,13 @@ import com.mystipixel.econguard.service.AbuseMonitor;
 import com.mystipixel.econguard.service.DiscordWebhook;
 import com.mystipixel.econguard.service.EconGuardService;
 import com.mystipixel.econguard.service.EconomyDigest;
+import com.mystipixel.econguard.service.SkyblockProfiles;
 import com.mystipixel.econguard.data.LinkedAccounts;
 import com.mystipixel.econguard.data.Ledger;
 import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcommon.config.ConfigFile;
 import com.mystipixel.royalcommon.config.MissingKeys;
+import com.mystipixel.royalcommon.hooks.RoyalSkyblockHook;
 import com.mystipixel.royalcommon.util.Startup;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.PluginCommand;
@@ -45,6 +47,7 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
     private EconomyDigest digest;
     private Ledger ledger;
     private AbuseMonitor monitor;
+    private SkyblockProfiles profiles;
     private EconGuardService service;
     private LinkedAccounts linked;
     private MessageManager messages;
@@ -74,7 +77,9 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
         this.webhook = new DiscordWebhook("alerts", () -> getConfig().getString("discord-webhook", ""), getLogger());
         this.flagWebhook = new DiscordWebhook("flags", () -> orAlerts("discord-flag-webhook"), getLogger());
         Alerter alerter = new Alerter(this, webhook, flagWebhook);
-        this.monitor = new AbuseMonitor(this, ledger, alerter, messages);
+        // RoyalSkyblock is not in softdepend: it names EconGuard in its own, and it is only asked when needed
+        this.profiles = new SkyblockProfiles(this, new RoyalSkyblockHook(this));
+        this.monitor = new AbuseMonitor(this, ledger, alerter, messages, profiles);
         this.linked = new LinkedAccounts(this, ledger, Clock.systemUTC());
         this.service = new EconGuardService(this, ledger, monitor, linked,
                 new com.mystipixel.econguard.service.ItemPrices(this));
@@ -95,7 +100,7 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
 
         PluginCommand command = getCommand("econguard");
         if (command != null) {
-            EconGuardCommand handler = new EconGuardCommand(this, service, messages, digest);
+            EconGuardCommand handler = new EconGuardCommand(this, service, messages, digest, profiles);
             command.setExecutor(handler);
             command.setTabCompleter(handler);
         }
@@ -239,11 +244,11 @@ public final class EconGuardPlugin extends JavaPlugin implements Listener {
     private void reportPayments() {
         if (payEvent("Essentials", "EssentialsX", "net.essentialsx.api.v2.events.TransactionEvent", "essentials-pay")) {
             getServer().getPluginManager().registerEvents(new com.mystipixel.econguard.hooks.EssentialsPayReporter(
-                    service, () -> getConfig().getBoolean("integrations.essentials-pay", true)), this);
+                    service, () -> getConfig().getBoolean("integrations.essentials-pay", true), profiles::active), this);
         }
         if (payEvent("EcoBits", "EcoBits", "com.willfp.ecobits.events.CurrencyGainEvent", "ecobits-pay")) {
             getServer().getPluginManager().registerEvents(new com.mystipixel.econguard.hooks.EcoBitsPayReporter(
-                    service, () -> getConfig().getBoolean("integrations.ecobits-pay", true)), this);
+                    service, () -> getConfig().getBoolean("integrations.ecobits-pay", true), profiles::active), this);
         }
     }
 

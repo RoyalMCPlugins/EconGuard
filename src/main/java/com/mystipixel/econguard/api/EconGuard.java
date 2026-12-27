@@ -27,6 +27,10 @@ import java.util.Optional;
  *              boolean.class, double.class, UUID.class, String.class, String.class, String.class)
  *   .invoke(null, uuid, name, "bank", "deposit", amount, false, balanceAfter, null, null, null, null);
  * }</pre>
+ *
+ * <p>Every reporter here also exists with two more strings at the end: the id of the RoyalSkyblock profile the money
+ * or items were on, and the other side's. Pass what is known and null for the rest, never a guess. They are missing
+ * on an EconGuard that predates them, so look those up first and fall back to the shorter ones.
  */
 public final class EconGuard {
     private EconGuard() {
@@ -45,13 +49,23 @@ public final class EconGuard {
     public static void record(UUID player, String playerName, String source, String action,
                               double amount, boolean incoming, double balanceAfter,
                               UUID counterparty, String counterpartyName, String item, String note) {
+        record(player, playerName, source, action, amount, incoming, balanceAfter, counterparty, counterpartyName,
+                item, note, null, null);
+    }
+
+    /** The same, with the profile the money was on and the other side's, each null when unknown. */
+    public static void record(UUID player, String playerName, String source, String action,
+                              double amount, boolean incoming, double balanceAfter,
+                              UUID counterparty, String counterpartyName, String item, String note,
+                              String profile, String counterpartyProfile) {
         get().ifPresent(api -> {
             MoneyEvent.Builder builder = MoneyEvent.builder(player, playerName)
                     .source(source == null ? Sources.OTHER : source)
                     .action(action == null ? "transaction" : action)
                     .amount(amount)
                     .incoming(incoming)
-                    .balanceAfter(balanceAfter);
+                    .balanceAfter(balanceAfter)
+                    .profiles(profile, counterpartyProfile);
             if (counterparty != null) {
                 builder.counterparty(counterparty, counterpartyName);
             }
@@ -74,8 +88,16 @@ public final class EconGuard {
      */
     public static void recordItems(UUID from, String fromName, UUID to, String toName, String source,
                                    List<ItemStack> items, String description, String note) {
+        recordItems(from, fromName, to, toName, source, items, description, note, null, null);
+    }
+
+    /** The same, with the giver's and the receiver's profile, each null when unknown. */
+    public static void recordItems(UUID from, String fromName, UUID to, String toName, String source,
+                                   List<ItemStack> items, String description, String note,
+                                   String fromProfile, String toProfile) {
         get().ifPresent(api -> api.record(
-                ItemTransfer.of(from, fromName, to, toName, source, items).description(description).note(note)));
+                ItemTransfer.of(from, fromName, to, toName, source, items).description(description).note(note)
+                        .profiles(fromProfile, toProfile)));
     }
 
     /**
@@ -89,12 +111,23 @@ public final class EconGuard {
                                    double firstPaid, double secondPaid,
                                    List<ItemStack> firstGave, String firstText,
                                    List<ItemStack> secondGave, String secondText, String note) {
+        recordTrade(first, firstName, second, secondName, source, firstPaid, secondPaid, firstGave, firstText,
+                secondGave, secondText, note, null, null);
+    }
+
+    /** The same, with each player's profile, null when unknown. */
+    public static void recordTrade(UUID first, String firstName, UUID second, String secondName, String source,
+                                   double firstPaid, double secondPaid,
+                                   List<ItemStack> firstGave, String firstText,
+                                   List<ItemStack> secondGave, String secondText, String note,
+                                   String firstProfile, String secondProfile) {
         get().ifPresent(api -> api.record(
                 Trade.between(first, firstName, second, secondName, source)
                         .coins(firstPaid, secondPaid)
                         .items(firstGave, secondGave)
                         .describedAs(firstText, secondText)
-                        .note(note)));
+                        .note(note)
+                        .profiles(firstProfile, secondProfile)));
     }
 
     /**
@@ -104,7 +137,15 @@ public final class EconGuard {
      */
     public static void recordPurchase(UUID buyer, String buyerName, UUID seller, String sellerName, String source,
                                       double paid, List<ItemStack> items, String text) {
-        get().ifPresent(api -> api.recordPurchase(buyer, buyerName, seller, sellerName, source, paid, items, text));
+        recordPurchase(buyer, buyerName, seller, sellerName, source, paid, items, text, null, null);
+    }
+
+    /** The same, with the buyer's and the seller's profile, each null when unknown. */
+    public static void recordPurchase(UUID buyer, String buyerName, UUID seller, String sellerName, String source,
+                                      double paid, List<ItemStack> items, String text,
+                                      String buyerProfile, String sellerProfile) {
+        get().ifPresent(api -> api.recordPurchase(buyer, buyerName, seller, sellerName, source, paid, items, text,
+                buyerProfile, sellerProfile));
     }
 
     /**
@@ -114,12 +155,20 @@ public final class EconGuard {
      */
     public static void recordSaleIncome(UUID seller, String sellerName, String source, String action, double amount,
                                         UUID buyer, String buyerName, String item, List<ItemStack> sold) {
+        recordSaleIncome(seller, sellerName, source, action, amount, buyer, buyerName, item, sold, null, null);
+    }
+
+    /** The same, with the seller's and the buyer's profile, each null when unknown. */
+    public static void recordSaleIncome(UUID seller, String sellerName, String source, String action, double amount,
+                                        UUID buyer, String buyerName, String item, List<ItemStack> sold,
+                                        String sellerProfile, String buyerProfile) {
         get().ifPresent(api -> {
             MoneyEvent.Builder builder = MoneyEvent.builder(seller, sellerName)
                     .source(source == null ? Sources.OTHER : source)
                     .action(action == null ? "sale" : action)
                     .amount(amount)
-                    .incoming(true);
+                    .incoming(true)
+                    .profiles(sellerProfile, buyerProfile);
             if (buyer != null) {
                 builder.counterparty(buyer, buyerName);
             }

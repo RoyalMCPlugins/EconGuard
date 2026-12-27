@@ -10,6 +10,9 @@ import java.util.UUID;
  * (nullable - e.g. a deposit has no counterparty). {@code balanceAfter} may be {@link Double#NaN}
  * when the source does not track a running balance.
  *
+ * {@code profile} and {@code counterpartyProfile} are the RoyalSkyblock profiles the two sides were on, by id.
+ * Give them only when they are known; null means unknown, and is all there is on a server without profiles.
+ *
  * Build with {@link #builder(UUID, String)}.
  */
 public record MoneyEvent(
@@ -23,8 +26,22 @@ public record MoneyEvent(
         String counterpartyName,
         String item,
         double balanceAfter,
-        String note
+        String note,
+        String profile,
+        String counterpartyProfile
 ) {
+    public MoneyEvent {
+        profile = Profiles.known(profile);
+        counterpartyProfile = Profiles.known(counterpartyProfile);
+    }
+
+    /** An event whose profiles are not known. */
+    public MoneyEvent(UUID player, String playerName, String source, String action, double amount, boolean incoming,
+                      UUID counterparty, String counterpartyName, String item, double balanceAfter, String note) {
+        this(player, playerName, source, action, amount, incoming, counterparty, counterpartyName, item, balanceAfter,
+                note, null, null);
+    }
+
     public static Builder builder(UUID player, String playerName) {
         return new Builder(player, playerName);
     }
@@ -45,6 +62,8 @@ public record MoneyEvent(
         private String item;
         private double balanceAfter = Double.NaN;
         private String note;
+        private String profile;
+        private String counterpartyProfile;
 
         private Builder(UUID player, String playerName) {
             this.player = player;
@@ -92,9 +111,16 @@ public record MoneyEvent(
             return this;
         }
 
+        /** The id of the RoyalSkyblock profile the money was on and the other player's, each null when unknown. */
+        public Builder profiles(String profile, String counterpartyProfile) {
+            this.profile = profile;
+            this.counterpartyProfile = counterpartyProfile;
+            return this;
+        }
+
         public MoneyEvent build() {
             return new MoneyEvent(player, playerName, source, action, Math.abs(amount), incoming,
-                    counterparty, counterpartyName, item, balanceAfter, note);
+                    counterparty, counterpartyName, item, balanceAfter, note, profile, counterpartyProfile);
         }
     }
 }

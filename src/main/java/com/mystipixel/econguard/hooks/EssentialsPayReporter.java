@@ -10,7 +10,9 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 
 import java.math.BigDecimal;
+import java.util.UUID;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 
 /**
  * Reports EssentialsX {@code /pay} to the ledger: Essentials moves the money itself and tells nobody.
@@ -20,10 +22,12 @@ public final class EssentialsPayReporter implements Listener {
 
     private final EconGuardAPI ledger;
     private final BooleanSupplier enabled;
+    private final Function<UUID, String> profile;
 
-    public EssentialsPayReporter(EconGuardAPI ledger, BooleanSupplier enabled) {
+    public EssentialsPayReporter(EconGuardAPI ledger, BooleanSupplier enabled, Function<UUID, String> profile) {
         this.ledger = ledger;
         this.enabled = enabled;
+        this.profile = profile;
     }
 
     // Essentials fires this once the money has moved, on whichever thread ran the payment.
@@ -40,7 +44,7 @@ public final class EssentialsPayReporter implements Listener {
             return;
         }
         for (MoneyEvent row : PayRows.transfer(payer.getUniqueId(), payer.getName(), target.getUUID(), target.getName(),
-                amount.doubleValue())) {
+                amount.doubleValue(), profile)) {
             ledger.record(row);
         }
     }

@@ -5,6 +5,8 @@ import com.mystipixel.econguard.api.MoneyEvent;
 import com.mystipixel.econguard.data.Ledger;
 import com.mystipixel.econguard.message.MessageManager;
 import com.mystipixel.econguard.message.TestMessages;
+import com.mystipixel.royalcommon.profile.Skyblock;
+import com.mystipixel.royalcommon.profile.testing.PretendSkyblock;
 import org.bukkit.Bukkit;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.Server;
@@ -63,6 +65,8 @@ class AbuseMonitorTest {
     private MockedStatic<Bukkit> bukkit;
     private BukkitScheduler scheduler;
     private final org.bukkit.plugin.PluginManager events = mock(org.bukkit.plugin.PluginManager.class);
+    private final PretendSkyblock skyblock = new PretendSkyblock(Skyblock.State.ABSENT);
+    private SkyblockProfiles profiles;
     private final MutableClock clock = new MutableClock();
 
     @BeforeEach
@@ -90,11 +94,12 @@ class AbuseMonitorTest {
         when(online.getFirstPlayed()).thenReturn(System.currentTimeMillis());
         bukkit.when(() -> Bukkit.getPlayer(alt)).thenReturn(online);
 
+        profiles = new SkyblockProfiles(plugin, skyblock);
         ledger = new Ledger(plugin);
         assertTrue(ledger.connect());
         alerter = mock(Alerter.class);
         messages = TestMessages.bundled(folder.resolve("messages").toFile());
-        monitor = new AbuseMonitor(plugin, ledger, alerter, messages, clock);
+        monitor = new AbuseMonitor(plugin, ledger, alerter, messages, profiles, clock);
     }
 
     @AfterEach
@@ -274,7 +279,7 @@ class AbuseMonitorTest {
     void aFailedSaveIsRetriedOnTheNextEvent() {
         Ledger failing = mock(Ledger.class);
         when(failing.saveFlag(any(), anyLong())).thenReturn(Ledger.FlagSave.FAILED, Ledger.FlagSave.CREATED);
-        AbuseMonitor flaky = new AbuseMonitor(plugin, failing, alerter, messages);
+        AbuseMonitor flaky = new AbuseMonitor(plugin, failing, alerter, messages, profiles);
 
         flaky.analyze(transfer(500));
         verify(alerter, never()).alert(anyString());
@@ -288,7 +293,7 @@ class AbuseMonitorTest {
     void aFlagAnotherServerAlreadySavedIsNotAnnouncedAgain() {
         Ledger shared = mock(Ledger.class);
         when(shared.saveFlag(any(), anyLong())).thenReturn(Ledger.FlagSave.EXISTING);
-        new AbuseMonitor(plugin, shared, alerter, messages).analyze(transfer(500));
+        new AbuseMonitor(plugin, shared, alerter, messages, profiles).analyze(transfer(500));
 
         verify(shared).saveFlag(any(), anyLong());
         verify(alerter, never()).flagged(contains("FLAGGED"));
@@ -303,7 +308,7 @@ class AbuseMonitorTest {
         when(shared.saveFlag(any(), anyLong())).thenReturn(Ledger.FlagSave.CREATED);
         // 500 here, 700 recorded on another server
         when(shared.receivedSince(eq(alt), eq(null), org.mockito.ArgumentMatchers.anyLong())).thenReturn(1200.0);
-        new AbuseMonitor(plugin, shared, alerter, messages, clock).analyze(transfer(500));
+        new AbuseMonitor(plugin, shared, alerter, messages, profiles, clock).analyze(transfer(500));
 
         verify(shared).saveFlag(org.mockito.ArgumentMatchers.argThat(f -> f.type().equals("velocity")
                 && f.reason().startsWith("New account gained $1") && f.reason().endsWith("200.00 within 30m")), anyLong());
@@ -314,7 +319,7 @@ class AbuseMonitorTest {
         config.set("detection.young-incoming-transfer", 0);
         config.set("detection.velocity.threshold", 1000.0);
         Ledger single = mock(Ledger.class);
-        new AbuseMonitor(plugin, single, alerter, messages, clock).analyze(transfer(500));
+        new AbuseMonitor(plugin, single, alerter, messages, profiles, clock).analyze(transfer(500));
 
         verify(single, never()).receivedSince(any(), any(), org.mockito.ArgumentMatchers.anyLong());
         verify(single, never()).saveFlag(any(), anyLong());
@@ -338,7 +343,7 @@ class AbuseMonitorTest {
 
         assertTrue(ledger.isFlaggedFast(alt, "velocity"));
         assertFalse(ledger.isFlaggedFast(alt, "collusion"));
-        monitor = new AbuseMonitor(plugin, ledger, alerter, messages, clock);
+        monitor = new AbuseMonitor(plugin, ledger, alerter, messages, profiles, clock);
         monitor.analyze(transfer(500));
         assertEquals(2, ledger.getFlags().size());
     }
@@ -674,7 +679,8 @@ class AbuseMonitorTest {
 
     // items from one player to another, and money received by one from the other
     private void items(UUID from, UUID to, String text) {
-        EconGuardService.itemRows(from, "from", to, "to", "trade", text, null, null, 0)
+        EconGuardService.itemRows(com.mystipixel.econguard.api.ItemTransfer.of(from, "from", to, "to", "trade", null)
+                        .description(text), null, 0)
                 .forEach(row -> ledger.record(row, Ledger.ITEMS));
     }
 
@@ -753,7 +759,7 @@ class AbuseMonitorTest {
         when(shared.account(alt)).thenReturn(new Ledger.Account(clock.millis() - 90 * 86_400_000L, 200 * 3600L));
         Player newHere = account(Player.class, 0, 0);
         bukkit.when(() -> Bukkit.getPlayer(alt)).thenReturn(newHere);
-        AbuseMonitor here = new AbuseMonitor(plugin, shared, alerter, messages, clock);
+        AbuseMonitor here = new AbuseMonitor(plugin, shared, alerter, messages, profiles, clock);
 
         here.analyze(transfer(500));
 
@@ -769,7 +775,7 @@ class AbuseMonitorTest {
         when(shared.account(alt)).thenReturn(new Ledger.Account(clock.millis() - 86_400_000L, 3600L));
         Player newHere = account(Player.class, 0, 0);
         bukkit.when(() -> Bukkit.getPlayer(alt)).thenReturn(newHere);
-        AbuseMonitor here = new AbuseMonitor(plugin, shared, alerter, messages, clock);
+        AbuseMonitor here = new AbuseMonitor(plugin, shared, alerter, messages, profiles, clock);
 
         here.analyze(transfer(500));
         verify(shared).saveFlag(any(), anyLong());
@@ -785,7 +791,7 @@ class AbuseMonitorTest {
         Ledger shared = sharedLedger();
         Player newHere = account(Player.class, 0, 0);
         bukkit.when(() -> Bukkit.getPlayer(alt)).thenReturn(newHere);
-        AbuseMonitor here = new AbuseMonitor(plugin, shared, alerter, messages, clock);
+        AbuseMonitor here = new AbuseMonitor(plugin, shared, alerter, messages, profiles, clock);
         here.analyze(transfer(500));
         verify(shared).saveFlag(any(), anyLong());
         clock.advanceSeconds(61);
@@ -800,7 +806,7 @@ class AbuseMonitorTest {
                 .thenReturn(new Ledger.Account(clock.millis() - 90 * 86_400_000L, 200 * 3600L), (Ledger.Account) null);
         Player newHere = account(Player.class, 0, 0);
         bukkit.when(() -> Bukkit.getPlayer(alt)).thenReturn(newHere);
-        AbuseMonitor here = new AbuseMonitor(plugin, shared, alerter, messages, clock);
+        AbuseMonitor here = new AbuseMonitor(plugin, shared, alerter, messages, profiles, clock);
         here.joined(newHere);
         here.left(newHere);
         here.analyze(transfer(500));
@@ -810,7 +816,7 @@ class AbuseMonitorTest {
     @Test
     void joiningAndLeavingSaveTheTimePlayed() {
         Ledger shared = sharedLedger();
-        AbuseMonitor here = new AbuseMonitor(plugin, shared, alerter, messages, clock);
+        AbuseMonitor here = new AbuseMonitor(plugin, shared, alerter, messages, profiles, clock);
         Player player = account(Player.class, 1, 2);
         long first = player.getFirstPlayed();
         here.joined(player);

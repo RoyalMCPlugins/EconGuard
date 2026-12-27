@@ -9,7 +9,9 @@ import com.mystipixel.econguard.data.LinkedAccounts;
 import com.mystipixel.econguard.message.MessageManager;
 import com.mystipixel.econguard.service.EconGuardService;
 import com.mystipixel.econguard.service.EconomyDigest;
+import com.mystipixel.econguard.service.SkyblockProfiles;
 import com.mystipixel.econguard.util.Text;
+import com.mystipixel.royalcommon.profile.SkyblockProfile;
 import org.bukkit.Bukkit;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.command.Command;
@@ -25,9 +27,11 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 
@@ -42,13 +46,15 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
     private final EconGuardService service;
     private final MessageManager messages;
     private final EconomyDigest digest;
+    private final SkyblockProfiles profiles;
 
     public EconGuardCommand(EconGuardPlugin plugin, EconGuardService service, MessageManager messages,
-                            EconomyDigest digest) {
+                            EconomyDigest digest, SkyblockProfiles profiles) {
         this.plugin = plugin;
         this.service = service;
         this.messages = messages;
         this.digest = digest;
+        this.profiles = profiles;
     }
 
     @Override
@@ -379,7 +385,7 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
         return null;
     }
 
-    // /econguard history <player> [limit] [page:] [source:] [since:] [min:] [with:], filters in any order
+    // /econguard history <player> [limit] [page:] [source:] [since:] [min:] [with:] [profile:], filters in any order
     private void history(CommandSender sender, String[] args) {
         if (args.length < 2) {
             messages.send(sender, "history.usage");
@@ -401,9 +407,20 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
         }
         Target target = target(args[1]);
         UUID with = query.with() == null ? null : target(query.with()).uuid();
+        List<String> onProfiles = null;
+        if (query.profile() != null) {
+            Map<String, String> names = new TreeMap<>();
+            profiles.of(Set.of(target.uuid())).forEach((id, profile) -> names.put(id, profile.name()));
+            onProfiles = HistoryQuery.profiles(query.profile(), names);
+            if (onProfiles == null) {
+                messages.send(sender, "history.no-profile", "player", Text.literal(args[1]),
+                        "profile", Text.literal(query.profile()));
+                return;
+            }
+        }
         // one more than shown, to know whether there is another page
         List<Ledger.Row> found = service.ledger().recentRows(target.uuid(), limit + 1,
-                query.filter(with, limit));
+                query.filter(with, onProfiles, limit));
         if (found.isEmpty()) {
             if (target.unknown()) {
                 messages.send(sender, "unknown-player", "player", Text.literal(args[1]));
@@ -416,21 +433,28 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
         List<Ledger.Row> history = more ? found.subList(0, limit) : found;
         String symbol = plugin.getConfig().getString("currency-symbol", "$");
         messages.send(sender, "history.header", "player", Text.literal(args[1]), "count", String.valueOf(history.size()));
+        Map<String, SkyblockProfile> known = profilesIn(history);
         for (Ledger.Row row : history) {
             MoneyEvent event = row.event();
+            // in front of the line, so it also shows with a messages.yml from before profiles
+            String start = messages.get("history.time", "time", TIME.format(Instant.ofEpochSecond(row.time())))
+                    + (event.profile() == null ? "" : messages.get("history.profile", "profile", shown(event.profile(), known)));
             String direction = event.incoming() ? messages.get("history.incoming") : messages.get("history.outgoing");
             String party = event.hasCounterparty()
                     ? messages.get("history.counterparty", "name", Text.literal(event.counterpartyName())) : "";
+            if (event.counterpartyProfile() != null) {
+                party += messages.get("history.counterparty-profile", "profile", shown(event.counterpartyProfile(), known));
+            }
             String item = event.item() == null ? "" : messages.get("history.item", "item", Text.literal(event.item()));
             if (row.items()) {
                 // items changed hands: there is no money amount to show
-                messages.sendPrefixed(sender, messages.get("history.time", "time", TIME.format(Instant.ofEpochSecond(row.time()))),
+                messages.sendPrefixed(sender, start,
                         "history.items-line",
                         "direction", direction, "value", worth(row, symbol), "source", Text.literal(event.source()),
                         "counterparty", party, "item", item);
                 continue;
             }
-            messages.sendPrefixed(sender, messages.get("history.time", "time", TIME.format(Instant.ofEpochSecond(row.time()))),
+            messages.sendPrefixed(sender, start,
                     "history.line",
                     "direction", direction, "amount", Text.money(event.amount(), symbol),
                     "source", Text.literal(event.source()), "action", Text.literal(event.action()), "counterparty", party, "item", item);
@@ -439,6 +463,29 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
             messages.send(sender, "history.more", "player", Text.literal(args[1]), "limit", String.valueOf(limit),
                     "page", String.valueOf(query.page() + 1), "filters", Text.literal(query.text()));
         }
+    }
+
+    // the profiles named in these rows, read only when there are any
+    private Map<String, SkyblockProfile> profilesIn(List<Ledger.Row> rows) {
+        Set<UUID> players = new HashSet<>();
+        for (Ledger.Row row : rows) {
+            if (row.event().profile() != null) {
+                players.add(row.event().player());
+            }
+            if (row.event().counterpartyProfile() != null && row.event().hasCounterparty()) {
+                players.add(row.event().counterparty());
+            }
+        }
+        return players.isEmpty() ? Map.of() : profiles.of(players);
+    }
+
+    // the name, or the start of the id for a profile that is gone or cannot be read
+    private static String shown(String id, Map<String, SkyblockProfile> known) {
+        SkyblockProfile profile = known.get(id);
+        if (profile == null) {
+            return Text.literal(id.length() > 8 ? id.substring(0, 8) : id);
+        }
+        return Text.literal(profile.name() + (profile.ironman() ? " (ironman)" : ""));
     }
 
     // /econguard pair <a> <b> [limit]: what each received from the other in total, then recent transfers
@@ -588,7 +635,8 @@ public final class EconGuardCommand implements CommandExecutor, TabCompleter {
             return filter(Arrays.asList("reviewing", "legit", "abuse", "open"), args[3]);
         }
         if (args.length > 2 && args[0].equalsIgnoreCase("history")) {
-            return filter(HistoryQuery.KEYS, args[args.length - 1]);
+            return filter(HistoryQuery.KEYS.stream()
+                    .filter(key -> !key.equals(HistoryQuery.PROFILE) || profiles.present()).toList(), args[args.length - 1]);
         }
         boolean nameSlot = (args.length == 2 && (args[0].equalsIgnoreCase("history") || args[0].equalsIgnoreCase("who-paid")
                 || args[0].equalsIgnoreCase("alts")))
