@@ -50,7 +50,7 @@ public final class ItemPrices implements ItemValuer {
             double listed = listed(table, custom);
             return Double.isFinite(listed) ? listed : bazaar(stack, steady);
         }
-        // exactly the plain item, or RoyalItems' dressing of it; anything renamed, enchanted, damaged, trimmed,
+        // exactly the plain item; anything renamed, enchanted, damaged, trimmed,
         // filled or tagged by another plugin is a different thing
         if (!royalItems.isPlain(stack)) {
             return bazaar(stack, steady);

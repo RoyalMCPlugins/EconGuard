@@ -171,7 +171,7 @@ detection:
 
 # What one of an item is worth, for the item-transfers checks. Asked first, before the bazaar.
 # The key is a material name, or a custom item's id from eco (EcoItems and the like) in quotes.
-# A material price is only used for the plain item (RoyalItems' own name and lore still count as plain).
+# A material price is only used for the plain item.
 # Enchanted, renamed or damaged gear, filled containers and custom items need their own id here or a
 # bazaar listing, or they count as unpriced.
 item-values: {}
