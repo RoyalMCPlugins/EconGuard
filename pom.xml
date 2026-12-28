@@ -24,7 +24,7 @@
         </repository>
         <repository>
             <id>royal-common</id>
-            <url>https://raw.githubusercontent.com/RoyalMCPlugins/royal-common/maven</url>
+            <url>https://raw.githubusercontent.com/RoyalMCPlugins/royal-common/maven-dev</url>
         </repository>
         <repository>
             <id>auxilor</id>
@@ -105,12 +105,12 @@
         <dependency>
             <groupId>com.github.joogiebear</groupId>
             <artifactId>royal-common</artifactId>
-            <version>2026.52.2</version>
+            <version>2026.52.0-dev.14</version>
         </dependency>
         <dependency>
             <groupId>com.github.joogiebear</groupId>
             <artifactId>royal-common</artifactId>
-            <version>2026.52.2</version>
+            <version>2026.52.0-dev.14</version>
             <classifier>tests</classifier>
             <scope>test</scope>
         </dependency>
