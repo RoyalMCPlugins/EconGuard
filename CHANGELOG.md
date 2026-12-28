@@ -1,3 +1,12 @@
+## 2026.52.3 - 2026-12-27
+
+### Before you update
+- **If you use RoyalItems, update it to 2026.52.4 at the same time.** An older one that writes its name and lore on items makes them count as unpriced. No settings or database tables change.
+
+### Changes
+- A material price in `item-values` counts for the plain vanilla item only. RoyalItems 2026.52.4 only shows its lines and doesn't write on items any more, so its items count as plain.
+- Items that an older RoyalItems wrote on count as unpriced. The [RoyalItems upgrade notes](https://github.com/RoyalMCPlugins/RoyalItems/blob/main/UPGRADING.md) say how to clean them before you update.
+
 ## 2026.52.2 - 2026-12-26
 
 ### Before you update
